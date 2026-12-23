@@ -1,0 +1,23 @@
+{
+  "name": "twiggy-genie",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.30.1",
+  "scripts": {
+    "dev:server": "pnpm --filter @twiggy/server dev",
+    "start:server": "pnpm --filter @twiggy/server start",
+    "build:server": "pnpm --filter @twiggy/server build",
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck",
+    "lint": "eslint .",
+    "db:migrate": "pnpm --filter @twiggy/server db:migrate",
+    "db:seed": "pnpm --filter @twiggy/server db:seed"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "typescript": "5.9.3",
+    "typescript-eslint": "^8.77.0"
+  }
+}
