@@ -2,6 +2,8 @@ import { createApp } from "./app.js";
 import { loadConfig, loadEnvFileIfPresent } from "./config/env.js";
 import { createDatabase } from "./db/client.js";
 import { seedCityDefaults } from "./db/seed.js";
+import { createClock } from "./domain/clock.js";
+import { tickSimulator } from "./services/simulator-service.js";
 
 async function main(): Promise<void> {
   loadEnvFileIfPresent();
@@ -9,12 +11,31 @@ async function main(): Promise<void> {
   const database = await createDatabase(config);
   await seedCityDefaults(database.db);
 
-  const app = createApp({ db: database.db, config });
+  const clock = createClock(config.appNow);
+  const commerceDeps = { db: database.db, config, clock };
+  const app = createApp({ db: database.db, config, clock });
   const server = app.listen(config.port, () => {
     console.log(
       `Twiggy server listening on http://localhost:${config.port} (${database.target.provider})`,
     );
   });
+
+  const runSimulatorTick = async (): Promise<void> => {
+    try {
+      await tickSimulator(commerceDeps);
+    } catch {
+      console.error("Order simulator tick failed");
+    }
+  };
+
+  let simulatorTimer: NodeJS.Timeout | null = null;
+  if (config.simulator.tickIntervalMs > 0) {
+    void runSimulatorTick();
+    simulatorTimer = setInterval(() => {
+      void runSimulatorTick();
+    }, config.simulator.tickIntervalMs);
+    simulatorTimer.unref();
+  }
 
   let shuttingDown = false;
   const shutdown = (): void => {
@@ -22,6 +43,10 @@ async function main(): Promise<void> {
       return;
     }
     shuttingDown = true;
+    if (simulatorTimer) {
+      clearInterval(simulatorTimer);
+      simulatorTimer = null;
+    }
     server.close(() => {
       void database.close().finally(() => {
         process.exit(0);

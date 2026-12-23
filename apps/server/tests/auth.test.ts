@@ -22,6 +22,17 @@ const baseConfig: AppConfig = {
   databaseUrl: "postgresql://test.invalid/testdb",
   tokenPepper: TEST_PEPPER,
   evalTokenRateLimit: { limit: 600, windowMs: 60_000 },
+  appNow: new Date("2026-12-24T19:00:00+05:30"),
+  confirmationTtlSeconds: 300,
+  pricing: { deliveryFeePaise: 0, gstRateBps: 0 },
+  travelSpeedKmh: 20,
+  simulator: {
+    acceptAfterSeconds: 15,
+    prepareAfterSeconds: 45,
+    outForDeliveryAfterSeconds: 90,
+    deliverAfterSeconds: 180,
+    tickIntervalMs: 5_000,
+  },
 };
 
 let handle: TestDatabaseHandle;
@@ -562,6 +573,17 @@ describe("config", () => {
       windowMs: 60_000,
     });
     expect(config.evalTokenRateLimit.limit).toBeGreaterThanOrEqual(40);
+    expect(config.appNow).toBeNull();
+    expect(config.confirmationTtlSeconds).toBe(300);
+    expect(config.pricing).toEqual({ deliveryFeePaise: 0, gstRateBps: 0 });
+    expect(config.travelSpeedKmh).toBe(20);
+    expect(config.simulator).toEqual({
+      acceptAfterSeconds: 15,
+      prepareAfterSeconds: 45,
+      outForDeliveryAfterSeconds: 90,
+      deliverAfterSeconds: 180,
+      tickIntervalMs: 5_000,
+    });
 
     expect(() =>
       loadConfig({ ...validEnv, PORT: "70000" }),
@@ -572,5 +594,18 @@ describe("config", () => {
         EVAL_TOKEN_RATE_LIMIT: "0",
       }),
     ).toThrow(/EVAL_TOKEN_RATE_LIMIT/);
+    expect(() =>
+      loadConfig({ ...validEnv, APP_NOW: "not-a-date" }),
+    ).toThrow(/APP_NOW/);
+    expect(() =>
+      loadConfig({
+        ...validEnv,
+        SIM_ACCEPT_AFTER_SECONDS: "60",
+        SIM_PREPARE_AFTER_SECONDS: "45",
+      }),
+    ).toThrow(/nondecreasing/);
+    expect(() =>
+      loadConfig({ ...validEnv, TRAVEL_SPEED_KMH: "0" }),
+    ).toThrow(/TRAVEL_SPEED_KMH/);
   });
 });

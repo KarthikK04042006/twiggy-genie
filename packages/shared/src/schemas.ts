@@ -3,7 +3,13 @@ import {
   CITIES,
   DIETS,
   MAX_BUDGET_RUPEES,
+  MAX_CART_QUANTITY,
+  UUID_PATTERN,
 } from "./constants.js";
+import {
+  DISH_ID_PATTERN,
+  RESTAURANT_ID_PATTERN,
+} from "./dataset.js";
 
 export const dietSchema = z.enum(DIETS, {
   error: "diet must be one of veg, jain, eggetarian, nonveg",
@@ -120,7 +126,89 @@ export const evalTokenSchema = z.strictObject({
   budget: budgetRupeesSchema.optional(),
 });
 
+export const dishIdSchema = z.string().regex(DISH_ID_PATTERN, "dish_id must match D0001-D9999");
+export const restaurantIdSchema = z
+  .string()
+  .regex(RESTAURANT_ID_PATTERN, "restaurant_id must match R001-R999");
+export const uuidSchema = z.string().regex(UUID_PATTERN, "must be a valid UUID");
+
+export const moneyRupeesSchema = z
+  .number({ error: "must be a number of rupees" })
+  .finite()
+  .nonnegative("must not be negative")
+  .max(MAX_BUDGET_RUPEES, "amount is too high")
+  .refine(
+    (value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6,
+    { message: "at most two decimal places are allowed" },
+  );
+
+export const restaurantSearchSchema = z
+  .strictObject({
+    city: citySchema.optional(),
+    cuisine: z.string().trim().min(1, "cuisine cannot be empty").max(100).optional(),
+    q: z.string().trim().min(1, "q cannot be empty").max(100).optional(),
+    query: z.string().trim().min(1, "query cannot be empty").max(100).optional(),
+    dish_query: z
+      .string()
+      .trim()
+      .min(1, "dish_query cannot be empty")
+      .max(100)
+      .optional(),
+    diet_filter: dietSchema.optional(),
+    veg_only: z.boolean().optional(),
+    max_dish_price_rupees: moneyRupeesSchema.optional(),
+    min_rating: z.number().min(0, "min_rating must be between 0 and 5").max(5, "min_rating must be between 0 and 5").optional(),
+    max_eta_minutes: z.number().int("max_eta_minutes must be an integer").min(0).max(10_000).optional(),
+    min_spice_level: z.number().int().min(0).max(5).optional(),
+    max_spice_level: z.number().int().min(0).max(5).optional(),
+    limit: z.number().int("limit must be an integer").min(1).max(20).default(10),
+  })
+  .refine((value) => !(value.q !== undefined && value.query !== undefined), {
+    message: "provide either q or query, not both",
+    path: ["query"],
+  })
+  .refine(
+    (value) =>
+      value.min_spice_level === undefined ||
+      value.max_spice_level === undefined ||
+      value.min_spice_level <= value.max_spice_level,
+    {
+      message: "min_spice_level must not exceed max_spice_level",
+      path: ["min_spice_level"],
+    },
+  );
+
+export const addCartItemSchema = z.strictObject({
+  dish_id: dishIdSchema,
+  quantity: z
+    .number({ error: "quantity must be a number" })
+    .int("quantity must be an integer")
+    .min(1, "quantity must be between 1 and 20")
+    .max(MAX_CART_QUANTITY, "quantity must be between 1 and 20"),
+  mode: z.enum(["add", "set"], {
+    error: "mode must be add or set",
+  }).default("add"),
+  replace_cart: z.boolean().default(false),
+  max_total_rupees: moneyRupeesSchema.nullable().optional(),
+});
+
+export const updateCartItemSchema = z.strictObject({
+  quantity: z
+    .number({ error: "quantity must be a number" })
+    .int("quantity must be an integer")
+    .min(1, "quantity must be between 1 and 20")
+    .max(MAX_CART_QUANTITY, "quantity must be between 1 and 20"),
+});
+
+export const cancelOrderSchema = z.strictObject({
+  reason: z.string().trim().min(1, "reason cannot be empty").max(500).optional(),
+});
+
 export type SignupInput = z.infer<typeof signupSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
 export type ProfileUpdateInput = z.infer<typeof profileUpdateSchema>;
 export type EvalTokenInput = z.infer<typeof evalTokenSchema>;
+export type RestaurantSearchInput = z.infer<typeof restaurantSearchSchema>;
+export type AddCartItemInput = z.infer<typeof addCartItemSchema>;
+export type UpdateCartItemInput = z.infer<typeof updateCartItemSchema>;
+export type CancelOrderInput = z.infer<typeof cancelOrderSchema>;
