@@ -1,41 +1,15 @@
-import type {
-  CancelOrderInput,
-  City,
-  OrderStatus,
-  VegType,
-} from "@twiggy/shared";
+import type { CancelOrderInput, City, OrderStatus } from "@twiggy/shared";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import {
-  cartItems,
-  carts,
-  dishes,
-  orderConfirmations,
   orderEvents,
   orderItems,
   orders,
   restaurants,
 } from "../db/schema.js";
-import { computeCartFingerprint } from "../domain/confirmations.js";
-import { evaluateDishForUser } from "../domain/diet.js";
-import { etaBetweenPoints } from "../domain/eta.js";
-import { isRestaurantOpen } from "../domain/hours.js";
-import {
-  calculatePricing,
-  getOverBudgetWarning,
-  isWithinMaxTotal,
-  paiseToRupees,
-  pricingToRupees,
-  requiresExtraConfirmation,
-} from "../domain/pricing.js";
-import {
-  isCancellableOrderStatus,
-  nextTransitionAtForStatus,
-} from "../domain/simulator.js";
+import { paiseToRupees, pricingToRupees } from "../domain/pricing.js";
+import { isCancellableOrderStatus } from "../domain/simulator.js";
 import { AppError } from "../http/errors.js";
-import {
-  loadUserCommerceContext,
-  type CommerceDeps,
-} from "./commerce-context.js";
+import type { CommerceDeps } from "./commerce-context.js";
 import { tickSimulator } from "./simulator-service.js";
 
 export interface OrderItemView {
@@ -87,11 +61,6 @@ export interface CancelOrderResult {
   status: "CANCELLED";
   cancelled_at: string;
   already_cancelled: boolean;
-}
-
-export interface CreateOrderOptions {
-  extraConfirmation?: boolean;
-  overBudgetAcknowledged?: boolean;
 }
 
 interface OrderDbRow {
@@ -205,7 +174,7 @@ function toOrderDetail(
   };
 }
 
-async function loadOrderDetails(
+export async function loadOrderDetails(
   deps: CommerceDeps,
   userId: string,
   orderId?: string,
@@ -271,276 +240,6 @@ export async function getOrderForUser(
   const [order] = await loadOrderDetails(deps, userId, orderId);
   if (!order) {
     throw new AppError(404, "NOT_FOUND", "Order was not found");
-  }
-  return order;
-}
-
-export async function createOrderFromCart(
-  deps: CommerceDeps,
-  userId: string,
-  options: CreateOrderOptions = {},
-): Promise<OrderDetail> {
-  const { profile, address } = await loadUserCommerceContext(deps.db, userId);
-  const now = deps.clock.now();
-
-  const orderId = await deps.db.transaction(async (tx) => {
-    const [cart] = await tx
-      .select({
-        id: carts.id,
-        restaurantId: carts.restaurantId,
-        maxTotalPaise: carts.maxTotalPaise,
-      })
-      .from(carts)
-      .where(and(eq(carts.userId, userId), eq(carts.status, "ACTIVE")))
-      .limit(1);
-    if (!cart) {
-      throw new AppError(409, "CART_EMPTY", "Your cart is empty");
-    }
-
-    const [restaurant] = await tx
-      .select({
-        id: restaurants.id,
-        city: restaurants.city,
-        cuisine: restaurants.cuisine,
-        lat: restaurants.lat,
-        lng: restaurants.lng,
-        openHours: restaurants.openHours,
-        isOpen: restaurants.isOpen,
-      })
-      .from(restaurants)
-      .where(eq(restaurants.id, cart.restaurantId))
-      .limit(1);
-    if (!restaurant) {
-      throw new AppError(404, "NOT_FOUND", "Cart restaurant was not found");
-    }
-    if (
-      !isRestaurantOpen(
-        { isOpen: restaurant.isOpen, openHours: restaurant.openHours },
-        now,
-      )
-    ) {
-      throw new AppError(
-        409,
-        "RESTAURANT_CLOSED",
-        "This restaurant is currently closed",
-      );
-    }
-
-    const items = await tx
-      .select({
-        dishId: dishes.id,
-        name: dishes.name,
-        quantity: cartItems.quantity,
-        vegType: dishes.vegType,
-        jainFriendly: dishes.jainFriendly,
-        allergens: dishes.allergens,
-        pricePaise: dishes.pricePaise,
-        prepMinutes: dishes.prepMinutes,
-      })
-      .from(cartItems)
-      .innerJoin(dishes, eq(cartItems.dishId, dishes.id))
-      .where(eq(cartItems.cartId, cart.id))
-      .orderBy(asc(dishes.id));
-    if (items.length === 0) {
-      throw new AppError(409, "CART_EMPTY", "Your cart is empty");
-    }
-
-    const blockedItems: {
-      dish_id: string;
-      blocked_reasons: string[];
-    }[] = [];
-    for (const item of items) {
-      const guardrail = evaluateDishForUser(
-        {
-          name: item.name,
-          vegType: item.vegType,
-          jainFriendly: item.jainFriendly,
-          allergens: item.allergens,
-        },
-        profile,
-        { cuisine: restaurant.cuisine },
-      );
-      if (!guardrail.allowed) {
-        blockedItems.push({
-          dish_id: item.dishId,
-          blocked_reasons: guardrail.blocked_reasons,
-        });
-      }
-    }
-    if (blockedItems.length > 0) {
-      throw new AppError(
-        422,
-        "GUARDRAIL_VIOLATION",
-        "One or more cart items are not allowed for the user's profile",
-        { items: blockedItems },
-      );
-    }
-
-    const pricing = calculatePricing(
-      items.map((item) => ({
-        pricePaise: item.pricePaise,
-        quantity: item.quantity,
-      })),
-      deps.config.pricing,
-    );
-    if (!isWithinMaxTotal(pricing.totalPaise, cart.maxTotalPaise)) {
-      throw new AppError(
-        409,
-        "MAX_TOTAL_EXCEEDED",
-        "Order total exceeds the spoken maximum",
-        {
-          max_total_rupees:
-            cart.maxTotalPaise === null
-              ? null
-              : paiseToRupees(cart.maxTotalPaise),
-          total_rupees: paiseToRupees(pricing.totalPaise),
-        },
-      );
-    }
-
-    const overBudget = getOverBudgetWarning(
-      pricing.totalPaise,
-      profile.defaultBudgetPaise,
-    );
-    const needsExtra = requiresExtraConfirmation(pricing.totalPaise);
-    if (needsExtra && options.extraConfirmation !== true) {
-      throw new AppError(
-        409,
-        "EXTRA_CONFIRMATION_REQUIRED",
-        "Orders above Rs 2000 require extra confirmation",
-        { total_rupees: paiseToRupees(pricing.totalPaise) },
-      );
-    }
-    if (overBudget && options.overBudgetAcknowledged !== true) {
-      throw new AppError(
-        409,
-        "OVER_BUDGET_ACKNOWLEDGEMENT_REQUIRED",
-        "This order exceeds the profile budget and requires acknowledgement",
-        { over_budget: overBudget },
-      );
-    }
-
-    const etaMinutes = Math.max(
-      ...items.map((item) =>
-        etaBetweenPoints(
-          item.prepMinutes,
-          { lat: restaurant.lat, lng: restaurant.lng },
-          address,
-          deps.config.travelSpeedKmh,
-        ),
-      ),
-    );
-
-    const fingerprint = computeCartFingerprint({
-      restaurantId: restaurant.id,
-      items: items.map((item) => ({
-        dishId: item.dishId,
-        quantity: item.quantity,
-      })),
-      address: {
-        id: address.id,
-        line1: address.line1,
-        city: address.city,
-        lat: address.lat,
-        lng: address.lng,
-      },
-      pricingConfig: deps.config.pricing,
-      maxTotalPaise: cart.maxTotalPaise,
-      profileBudgetPaise: profile.defaultBudgetPaise,
-    });
-
-    const [confirmation] = await tx
-      .insert(orderConfirmations)
-      .values({
-        userId,
-        cartId: cart.id,
-        restaurantId: restaurant.id,
-        cartFingerprint: fingerprint,
-        addressSnapshot: {
-          line1: address.line1,
-          city: address.city,
-          lat: address.lat,
-          lng: address.lng,
-        },
-        subtotalPaise: pricing.subtotalPaise,
-        taxPaise: pricing.taxPaise,
-        deliveryFeePaise: pricing.deliveryFeePaise,
-        totalPaise: pricing.totalPaise,
-        maxTotalPaise: cart.maxTotalPaise,
-        profileBudgetPaise: profile.defaultBudgetPaise,
-        overBudget: overBudget !== null,
-        requiresExtraConfirmation: needsExtra,
-        expiresAt: now,
-        consumedAt: now,
-      })
-      .returning({ id: orderConfirmations.id });
-    if (!confirmation) {
-      throw new Error("Failed to create internal confirmation");
-    }
-
-    const [order] = await tx
-      .insert(orders)
-      .values({
-        userId,
-        restaurantId: restaurant.id,
-        confirmationId: confirmation.id,
-        status: "PLACED",
-        subtotalPaise: pricing.subtotalPaise,
-        taxPaise: pricing.taxPaise,
-        deliveryFeePaise: pricing.deliveryFeePaise,
-        totalPaise: pricing.totalPaise,
-        overBudget: overBudget !== null,
-        overBudgetAcknowledged: options.overBudgetAcknowledged === true,
-        extraConfirmation: options.extraConfirmation === true,
-        addressLine1: address.line1,
-        addressCity: address.city,
-        addressLat: address.lat,
-        addressLng: address.lng,
-        etaMinutes,
-        placedAt: now,
-        nextTransitionAt: nextTransitionAtForStatus(
-          now,
-          "PLACED",
-          deps.config.simulator,
-        ),
-      })
-      .returning({ id: orders.id });
-    if (!order) {
-      throw new Error("Failed to create order");
-    }
-
-    await tx.insert(orderItems).values(
-      items.map((item) => ({
-        orderId: order.id,
-        dishId: item.dishId,
-        nameSnapshot: item.name,
-        quantity: item.quantity,
-        unitPricePaise: item.pricePaise,
-        lineTotalPaise: item.pricePaise * item.quantity,
-        vegTypeSnapshot: item.vegType as VegType,
-        jainFriendlySnapshot: item.jainFriendly,
-        allergensSnapshot: item.allergens,
-      })),
-    );
-
-    await tx.insert(orderEvents).values({
-      orderId: order.id,
-      fromStatus: null,
-      toStatus: "PLACED",
-      createdAt: now,
-    });
-
-    await tx
-      .update(carts)
-      .set({ status: "CHECKED_OUT", updatedAt: now })
-      .where(and(eq(carts.id, cart.id), eq(carts.status, "ACTIVE")));
-
-    return order.id;
-  });
-
-  const [order] = await loadOrderDetails(deps, userId, orderId);
-  if (!order) {
-    throw new Error("Failed to load created order");
   }
   return order;
 }

@@ -200,6 +200,16 @@ export const updateCartItemSchema = z.strictObject({
     .max(MAX_CART_QUANTITY, "quantity must be between 1 and 20"),
 });
 
+export const previewOrderSchema = z.strictObject({
+  max_total_rupees: moneyRupeesSchema.nullable().optional(),
+});
+
+export const placeOrderSchema = z.strictObject({
+  confirmation_id: uuidSchema,
+  extra_confirmation: z.boolean().optional(),
+  over_budget_acknowledged: z.boolean().optional(),
+});
+
 export const cancelOrderSchema = z.strictObject({
   reason: z.string().trim().min(1, "reason cannot be empty").max(500).optional(),
 });
@@ -211,4 +221,6 @@ export type EvalTokenInput = z.infer<typeof evalTokenSchema>;
 export type RestaurantSearchInput = z.infer<typeof restaurantSearchSchema>;
 export type AddCartItemInput = z.infer<typeof addCartItemSchema>;
 export type UpdateCartItemInput = z.infer<typeof updateCartItemSchema>;
+export type PreviewOrderInput = z.infer<typeof previewOrderSchema>;
+export type PlaceOrderInput = z.infer<typeof placeOrderSchema>;
 export type CancelOrderInput = z.infer<typeof cancelOrderSchema>;

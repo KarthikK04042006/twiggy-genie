@@ -312,6 +312,8 @@ describe("simulator helpers and confirmation fingerprint", () => {
       pricingConfig: { deliveryFeePaise: 0, gstRateBps: 0 },
       maxTotalPaise: 50_000,
       profileBudgetPaise: 50_000,
+      diet: "veg" as const,
+      allergens: ["peanut"],
     };
     const first = computeCartFingerprint(base);
     const reordered = computeCartFingerprint({
@@ -329,5 +331,12 @@ describe("simulator helpers and confirmation fingerprint", () => {
         items: [{ dishId: "D0001", quantity: 3 }],
       }),
     ).not.toBe(first);
+    expect(computeCartFingerprint({ ...base, diet: "jain" })).not.toBe(first);
+    expect(
+      computeCartFingerprint({ ...base, allergens: ["peanut", "dairy"] }),
+    ).not.toBe(first);
+    expect(
+      computeCartFingerprint({ ...base, allergens: ["Peanut"] }),
+    ).toBe(first);
   });
 });

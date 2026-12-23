@@ -360,7 +360,8 @@ export async function addCartItem(
       })
       .from(carts)
       .where(and(eq(carts.userId, userId), eq(carts.status, "ACTIVE")))
-      .limit(1);
+      .limit(1)
+      .for("update");
 
     let cartId: string;
     if (activeCart && activeCart.restaurantId !== dish.restaurantId) {
@@ -478,7 +479,8 @@ export async function updateCartItemQuantity(
       .select({ id: carts.id })
       .from(carts)
       .where(and(eq(carts.userId, userId), eq(carts.status, "ACTIVE")))
-      .limit(1);
+      .limit(1)
+      .for("update");
     if (!cart) {
       throw new AppError(404, "NOT_FOUND", "Active cart was not found");
     }
@@ -515,7 +517,8 @@ export async function removeCartItem(
       .select({ id: carts.id })
       .from(carts)
       .where(and(eq(carts.userId, userId), eq(carts.status, "ACTIVE")))
-      .limit(1);
+      .limit(1)
+      .for("update");
     if (!cart) {
       throw new AppError(404, "NOT_FOUND", "Active cart was not found");
     }
@@ -554,13 +557,20 @@ export async function abandonActiveCart(
   userId: string,
 ): Promise<{ ok: true; abandoned: boolean }> {
   const now = deps.clock.now();
-  const cart = await loadActiveCart(deps.db, userId);
-  if (!cart) {
-    return { ok: true, abandoned: false };
-  }
-  await deps.db
-    .update(carts)
-    .set({ status: "ABANDONED", updatedAt: now })
-    .where(and(eq(carts.id, cart.id), eq(carts.status, "ACTIVE")));
-  return { ok: true, abandoned: true };
+  return deps.db.transaction(async (tx) => {
+    const [cart] = await tx
+      .select({ id: carts.id })
+      .from(carts)
+      .where(and(eq(carts.userId, userId), eq(carts.status, "ACTIVE")))
+      .limit(1)
+      .for("update");
+    if (!cart) {
+      return { ok: true, abandoned: false };
+    }
+    await tx
+      .update(carts)
+      .set({ status: "ABANDONED", updatedAt: now })
+      .where(and(eq(carts.id, cart.id), eq(carts.status, "ACTIVE")));
+    return { ok: true, abandoned: true };
+  });
 }

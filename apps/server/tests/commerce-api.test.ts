@@ -19,8 +19,6 @@ import {
 import { seedDatabase } from "../src/db/seed.js";
 import type { Clock } from "../src/domain/clock.js";
 import { isRestaurantOpen } from "../src/domain/hours.js";
-import { createOrderFromCart } from "../src/services/order-service.js";
-import type { CommerceDeps } from "../src/services/commerce-context.js";
 import {
   createTestDatabase,
   type TestDatabaseHandle,
@@ -70,7 +68,6 @@ const config: AppConfig = {
 let handle: TestDatabaseHandle;
 let db: AppDatabase;
 let clock: MutableClock;
-let deps: CommerceDeps;
 let app: Express;
 
 interface DishFixture {
@@ -119,13 +116,33 @@ async function addItem(
   return request(app).post("/api/cart/items").set(auth(token)).send(body);
 }
 
+async function previewRequest(
+  token: string,
+  body: Record<string, unknown> = {},
+): Promise<request.Response> {
+  return request(app).post("/api/orders/preview").set(auth(token)).send(body);
+}
+
+async function placeRequest(
+  token: string,
+  body: Record<string, unknown>,
+): Promise<request.Response> {
+  return request(app).post("/api/orders").set(auth(token)).send(body);
+}
+
 async function createSafeOrder(user: TestUser) {
   const added = await addItem(user.token, {
     dish_id: "D0001",
     quantity: 1,
   });
   expect(added.status).toBe(200);
-  return createOrderFromCart(deps, user.userId);
+  const preview = await previewRequest(user.token);
+  expect(preview.status).toBe(200);
+  const placed = await placeRequest(user.token, {
+    confirmation_id: preview.body.confirmation_id,
+  });
+  expect(placed.status).toBe(200);
+  return placed.body.order;
 }
 
 beforeAll(async () => {
@@ -133,7 +150,6 @@ beforeAll(async () => {
   db = handle.db;
   await seedDatabase(db);
   clock = new MutableClock(EVENING);
-  deps = { db, config, clock };
   app = createApp({ db, config, clock });
 
   const restaurantRows = await db
@@ -706,7 +722,7 @@ describe("cart operations and guardrails", () => {
 });
 
 describe("order lifecycle and simulator", () => {
-  it("creates an internal order from cart and advances it to DELIVERED with events", async () => {
+  it("creates an order from preview confirmation and advances it to DELIVERED with events", async () => {
     const user = await createUser();
     const placed = await createSafeOrder(user);
     expect(placed.status).toBe("PLACED");
@@ -900,18 +916,28 @@ describe("order lifecycle and simulator", () => {
     expect(list.body.orders).toEqual([]);
   });
 
-  it("rechecks closed restaurant and hard cap when creating an order", async () => {
+  it("rechecks closed restaurant and hard cap before placing an order", async () => {
     const user = await createUser();
     await addItem(user.token, { dish_id: "D0001", quantity: 1 });
-    clock.set(new Date("2026-12-24T23:30:00+05:30"));
-    await expect(createOrderFromCart(deps, user.userId)).rejects.toMatchObject({
-      code: "RESTAURANT_CLOSED",
+    clock.set(new Date("2026-12-24T22:58:00+05:30"));
+    const preview = await previewRequest(user.token);
+    expect(preview.status).toBe(200);
+    clock.set(new Date("2026-12-24T23:01:00+05:30"));
+    const closed = await placeRequest(user.token, {
+      confirmation_id: preview.body.confirmation_id,
     });
+    expect(closed.status).toBe(409);
+    expect(closed.body.error.code).toBe("RESTAURANT_CLOSED");
     const noOrders = await db
       .select({ id: orders.id })
       .from(orders)
       .where(eq(orders.userId, user.userId));
     expect(noOrders).toHaveLength(0);
+    const confirmationRows = await db
+      .select({ consumedAt: orderConfirmations.consumedAt })
+      .from(orderConfirmations)
+      .where(eq(orderConfirmations.userId, user.userId));
+    expect(confirmationRows).toEqual([{ consumedAt: null }]);
 
     clock.set(EVENING);
     const cappedUser = await createUser();
@@ -921,22 +947,42 @@ describe("order lifecycle and simulator", () => {
       mode: "set",
       max_total_rupees: 600,
     });
-    await expect(
-      createOrderFromCart(deps, cappedUser.userId),
-    ).rejects.toMatchObject({ code: "MAX_TOTAL_EXCEEDED" });
+    const cappedPreview = await previewRequest(cappedUser.token);
+    expect(cappedPreview.status).toBe(409);
+    expect(cappedPreview.body.error.code).toBe("MAX_TOTAL_EXCEEDED");
+    const cappedConfirmations = await db
+      .select({ id: orderConfirmations.id })
+      .from(orderConfirmations)
+      .where(eq(orderConfirmations.userId, cappedUser.userId));
+    expect(cappedConfirmations).toHaveLength(0);
   });
 
-  it("requires over-budget and above-Rs-2000 acknowledgements before internal order creation", async () => {
+  it("requires over-budget and above-Rs-2000 acknowledgements before placing", async () => {
     const overBudgetUser = await createUser({ budget: 300 });
     await addItem(overBudgetUser.token, { dish_id: "D0001", quantity: 1 });
-    await expect(
-      createOrderFromCart(deps, overBudgetUser.userId),
-    ).rejects.toMatchObject({ code: "OVER_BUDGET_ACKNOWLEDGEMENT_REQUIRED" });
-    const ackOrder = await createOrderFromCart(deps, overBudgetUser.userId, {
-      overBudgetAcknowledged: true,
+    const overPreview = await previewRequest(overBudgetUser.token);
+    expect(overPreview.status).toBe(200);
+    expect(overPreview.body.over_budget).toEqual({
+      budget_rupees: 300,
+      total_rupees: 343,
+      difference_rupees: 43,
     });
-    expect(ackOrder.status).toBe("PLACED");
-    expect(ackOrder.pricing.total_rupees).toBe(343);
+    expect(overPreview.body.requires_extra_confirmation).toBe(false);
+    const overNoAck = await placeRequest(overBudgetUser.token, {
+      confirmation_id: overPreview.body.confirmation_id,
+    });
+    expect(overNoAck.status).toBe(409);
+    expect(overNoAck.body.error.code).toBe(
+      "OVER_BUDGET_ACKNOWLEDGEMENT_REQUIRED",
+    );
+    const overAck = await placeRequest(overBudgetUser.token, {
+      confirmation_id: overPreview.body.confirmation_id,
+      over_budget_acknowledged: true,
+    });
+    expect(overAck.status).toBe(200);
+    expect(overAck.body.order.status).toBe("PLACED");
+    expect(overAck.body.order.pricing.total_rupees).toBe(343);
+    expect(overAck.body.confirmation_consumed).toBe(true);
 
     const bigUser = await createUser();
     await addItem(bigUser.token, {
@@ -944,27 +990,51 @@ describe("order lifecycle and simulator", () => {
       quantity: 6,
       mode: "set",
     });
-    await expect(
-      createOrderFromCart(deps, bigUser.userId),
-    ).rejects.toMatchObject({ code: "EXTRA_CONFIRMATION_REQUIRED" });
-    await expect(
-      createOrderFromCart(deps, bigUser.userId, { extraConfirmation: true }),
-    ).rejects.toMatchObject({ code: "OVER_BUDGET_ACKNOWLEDGEMENT_REQUIRED" });
-    const bothOrder = await createOrderFromCart(deps, bigUser.userId, {
-      extraConfirmation: true,
-      overBudgetAcknowledged: true,
+    const bigPreview = await previewRequest(bigUser.token);
+    expect(bigPreview.status).toBe(200);
+    expect(bigPreview.body.over_budget).not.toBeNull();
+    expect(bigPreview.body.requires_extra_confirmation).toBe(true);
+    const bigNoFlags = await placeRequest(bigUser.token, {
+      confirmation_id: bigPreview.body.confirmation_id,
     });
-    expect(bothOrder.pricing.total_rupees).toBe(2058);
+    expect(bigNoFlags.status).toBe(409);
+    expect(bigNoFlags.body.error.code).toBe("EXTRA_CONFIRMATION_REQUIRED");
+    expect(bigNoFlags.body.error.details.missing_acknowledgements).toEqual([
+      "extra_confirmation",
+      "over_budget_acknowledged",
+    ]);
+    const extraOnly = await placeRequest(bigUser.token, {
+      confirmation_id: bigPreview.body.confirmation_id,
+      extra_confirmation: true,
+    });
+    expect(extraOnly.status).toBe(409);
+    expect(extraOnly.body.error.code).toBe(
+      "OVER_BUDGET_ACKNOWLEDGEMENT_REQUIRED",
+    );
+    const overOnly = await placeRequest(bigUser.token, {
+      confirmation_id: bigPreview.body.confirmation_id,
+      over_budget_acknowledged: true,
+    });
+    expect(overOnly.status).toBe(409);
+    expect(overOnly.body.error.code).toBe("EXTRA_CONFIRMATION_REQUIRED");
+    const bothOrder = await placeRequest(bigUser.token, {
+      confirmation_id: bigPreview.body.confirmation_id,
+      extra_confirmation: true,
+      over_budget_acknowledged: true,
+    });
+    expect(bothOrder.status).toBe(200);
+    expect(bothOrder.body.order.pricing.total_rupees).toBe(2058);
+    expect(bothOrder.body.confirmation_consumed).toBe(true);
   });
 
-  it("does not expose a public route that places orders", async () => {
+  it("rejects placing without a valid preview confirmation", async () => {
     const user = await createUser();
     const response = await request(app)
       .post("/api/orders")
       .set(auth(user.token))
       .send({ confirmation_id: randomUUID() });
     expect(response.status).toBe(404);
-    expect(response.body.error.code).toBe("NOT_FOUND");
+    expect(response.body.error.code).toBe("CONFIRMATION_INVALID");
 
     const orderCount = await db
       .select({ id: orders.id })

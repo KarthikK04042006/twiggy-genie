@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import type { Diet } from "@twiggy/shared";
+import { normalizeAllergens } from "./diet.js";
 
 export interface FingerprintAddress {
   id: string;
@@ -20,6 +22,8 @@ export interface CartFingerprintInput {
   pricingConfig: FingerprintPricingConfig;
   maxTotalPaise: number | null;
   profileBudgetPaise: number;
+  diet: Diet;
+  allergens: readonly string[];
 }
 
 export function computeCartFingerprint(input: CartFingerprintInput): string {
@@ -44,6 +48,10 @@ export function computeCartFingerprint(input: CartFingerprintInput): string {
     },
     max_total_paise: input.maxTotalPaise,
     profile_budget_paise: input.profileBudgetPaise,
+    profile: {
+      diet: input.diet,
+      allergens: normalizeAllergens(input.allergens).sort(),
+    },
   };
   return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
 }

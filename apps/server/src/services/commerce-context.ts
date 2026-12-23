@@ -1,10 +1,15 @@
 import type { City, Diet } from "@twiggy/shared";
 import { and, eq } from "drizzle-orm";
+import type { NodePgQueryResultHKT } from "drizzle-orm/node-postgres";
+import type { PgDatabase } from "drizzle-orm/pg-core";
 import type { AppConfig } from "../config/env.js";
 import type { AppDatabase } from "../db/client.js";
+import type * as schema from "../db/schema.js";
 import { addresses, profiles } from "../db/schema.js";
 import type { Clock } from "../domain/clock.js";
 import { AppError } from "../http/errors.js";
+
+export type CommerceDb = PgDatabase<NodePgQueryResultHKT, typeof schema>;
 
 export interface CommerceDeps {
   db: AppDatabase;
@@ -34,7 +39,7 @@ export interface UserCommerceContext {
 }
 
 export async function loadUserCommerceContext(
-  db: AppDatabase,
+  db: CommerceDb,
   userId: string,
 ): Promise<UserCommerceContext> {
   const [profileRow] = await db
