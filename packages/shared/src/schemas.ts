@@ -190,6 +190,11 @@ export const addCartItemSchema = z.strictObject({
   }).default("add"),
   replace_cart: z.boolean().default(false),
   max_total_rupees: moneyRupeesSchema.nullable().optional(),
+  session_allergens: allergensSchema
+    .optional()
+    .describe(
+      "Allergen exclusions to merge into the active cart for this session; they can only add restrictions and never relax profile guardrails.",
+    ),
 });
 
 export const updateCartItemSchema = z.strictObject({

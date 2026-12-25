@@ -1,15 +1,24 @@
-import express, { type Express } from "express";
-import { createAuthMiddleware } from "./auth/middleware.js";
+import express, { type Express, type Request } from "express";
+import {
+  createAuthMiddleware,
+  requireAuthContext,
+} from "./auth/middleware.js";
 import type { AppConfig } from "./config/env.js";
 import type { AppDatabase } from "./db/client.js";
 import { createClock, type Clock } from "./domain/clock.js";
 import { errorHandler, sendError } from "./http/errors.js";
+import {
+  createTwiggyMcpNodeHandler,
+  type McpRequestAuth,
+} from "./mcp/server.js";
 import { createAuthRouter } from "./routes/auth.js";
 import { createCartRouter } from "./routes/cart.js";
 import { createEvalRouter } from "./routes/eval.js";
 import { createMeRouter } from "./routes/me.js";
 import { createOrdersRouter } from "./routes/orders.js";
 import { createRestaurantsRouter } from "./routes/restaurants.js";
+
+type McpRequest = Request & { auth?: McpRequestAuth };
 
 export interface AppDependencies {
   db: AppDatabase;
@@ -25,9 +34,25 @@ export function createApp({ db, config, clock }: AppDependencies): Express {
   const resolvedClock = clock ?? createClock(config.appNow);
   const commerceDeps = { db, config, clock: resolvedClock };
   const authMiddleware = createAuthMiddleware(db, config.tokenPepper);
+  const mcpHandler = createTwiggyMcpNodeHandler(commerceDeps);
 
   app.get("/health", (_req, res) => {
     res.json({ status: "ok" });
+  });
+
+  app.all("/mcp", authMiddleware, async (req, res) => {
+    const auth = requireAuthContext(res);
+    (req as McpRequest).auth = {
+      token: auth.tokenId,
+      clientId: auth.tokenId,
+      scopes: [auth.tokenKind],
+      extra: {
+        userId: auth.userId,
+        tokenId: auth.tokenId,
+        tokenKind: auth.tokenKind,
+      },
+    };
+    await mcpHandler(req, res, req.body);
   });
 
   app.use("/api/auth", createAuthRouter(db, config));

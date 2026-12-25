@@ -3,6 +3,10 @@ dist/
 coverage/
 .cache/
 .tmp/
+.next/
+out/
+next-env.d.ts
+eval-results/
 *.tsbuildinfo
 .env
 .env.*

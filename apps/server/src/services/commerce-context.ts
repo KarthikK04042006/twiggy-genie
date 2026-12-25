@@ -5,8 +5,9 @@ import type { PgDatabase } from "drizzle-orm/pg-core";
 import type { AppConfig } from "../config/env.js";
 import type { AppDatabase } from "../db/client.js";
 import type * as schema from "../db/schema.js";
-import { addresses, profiles } from "../db/schema.js";
+import { addresses, carts, profiles } from "../db/schema.js";
 import type { Clock } from "../domain/clock.js";
+import { normalizeAllergens } from "../domain/diet.js";
 import { AppError } from "../http/errors.js";
 
 export type CommerceDb = PgDatabase<NodePgQueryResultHKT, typeof schema>;
@@ -70,10 +71,19 @@ export async function loadUserCommerceContext(
     throw new AppError(404, "PROFILE_NOT_FOUND", "Profile was not found");
   }
 
+  const [activeCart] = await db
+    .select({ sessionAllergens: carts.sessionAllergens })
+    .from(carts)
+    .where(and(eq(carts.userId, userId), eq(carts.status, "ACTIVE")))
+    .limit(1);
+
   return {
     profile: {
       diet: profileRow.diet,
-      allergens: profileRow.allergens,
+      allergens: normalizeAllergens([
+        ...profileRow.allergens,
+        ...(activeCart?.sessionAllergens ?? []),
+      ]),
       defaultBudgetPaise: profileRow.defaultBudgetPaise,
     },
     address: addressRow,

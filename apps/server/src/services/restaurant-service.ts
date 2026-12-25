@@ -87,6 +87,18 @@ export interface MenuResponse {
   dishes: MenuDishView[];
 }
 
+export interface MenuPagination {
+  page: number;
+  page_size: number;
+  total_dishes: number;
+  total_pages: number;
+  has_more: boolean;
+}
+
+export interface MenuPageResponse extends MenuResponse {
+  pagination: MenuPagination;
+}
+
 const restaurantSummaryColumns = {
   id: restaurants.id,
   name: restaurants.name,
@@ -412,5 +424,31 @@ export async function getMenu(
         deps.config.travelSpeedKmh,
       ),
     ),
+  };
+}
+
+export async function getMenuPage(
+  deps: CommerceDeps,
+  userId: string,
+  restaurantId: string,
+  pagination: { page: number; pageSize: number },
+): Promise<MenuPageResponse> {
+  const menu = await getMenu(deps, userId, restaurantId);
+  const totalDishes = menu.dishes.length;
+  const totalPages =
+    totalDishes === 0 ? 0 : Math.ceil(totalDishes / pagination.pageSize);
+  const start = (pagination.page - 1) * pagination.pageSize;
+  const dishes = menu.dishes.slice(start, start + pagination.pageSize);
+
+  return {
+    ...menu,
+    dishes,
+    pagination: {
+      page: pagination.page,
+      page_size: pagination.pageSize,
+      total_dishes: totalDishes,
+      total_pages: totalPages,
+      has_more: pagination.page < totalPages,
+    },
   };
 }

@@ -8,6 +8,10 @@
     "dev:server": "pnpm --filter @twiggy/server dev",
     "start:server": "pnpm --filter @twiggy/server start",
     "build:server": "pnpm --filter @twiggy/server build",
+    "dev:web": "pnpm --filter @twiggy/web dev",
+    "build:web": "pnpm --filter @twiggy/web build",
+    "start:web": "pnpm --filter @twiggy/web start",
+    "eval": "tsx scripts/eval.ts",
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck",
     "lint": "eslint .",
@@ -17,6 +21,7 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "eslint": "^10.17.0",
+    "tsx": "^4.23.16",
     "typescript": "5.9.3",
     "typescript-eslint": "^8.77.0"
   }

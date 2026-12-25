@@ -13,7 +13,7 @@ import {
   restaurants,
   type CartStatus,
 } from "../db/schema.js";
-import { evaluateDishForUser } from "../domain/diet.js";
+import { evaluateDishForUser, normalizeAllergens } from "../domain/diet.js";
 import { isRestaurantOpen } from "../domain/hours.js";
 import {
   calculatePricing,
@@ -309,7 +309,6 @@ export async function addCartItem(
   userId: string,
   input: AddCartItemInput,
 ): Promise<CartView> {
-  const { profile } = await loadUserCommerceContext(deps.db, userId);
   const dish = await loadDishWithRestaurant(deps.db, input.dish_id);
   const now = deps.clock.now();
 
@@ -329,27 +328,9 @@ export async function addCartItem(
     );
   }
 
-  const guardrail = evaluateDishForUser(
-    {
-      name: dish.dishName,
-      vegType: dish.vegType,
-      jainFriendly: dish.jainFriendly,
-      allergens: dish.allergens,
-    },
-    profile,
-    { cuisine: dish.restaurantCuisine },
+  const requestedSessionAllergens = normalizeAllergens(
+    input.session_allergens ?? [],
   );
-  if (!guardrail.allowed) {
-    throw new AppError(
-      422,
-      "GUARDRAIL_VIOLATION",
-      "This dish is not allowed for the user's profile",
-      {
-        dish_id: dish.dishId,
-        blocked_reasons: guardrail.blocked_reasons,
-      },
-    );
-  }
 
   await deps.db.transaction(async (tx) => {
     const [activeCart] = await tx
@@ -357,11 +338,92 @@ export async function addCartItem(
         id: carts.id,
         restaurantId: carts.restaurantId,
         maxTotalPaise: carts.maxTotalPaise,
+        sessionAllergens: carts.sessionAllergens,
       })
       .from(carts)
       .where(and(eq(carts.userId, userId), eq(carts.status, "ACTIVE")))
       .limit(1)
       .for("update");
+
+    const { profile } = await loadUserCommerceContext(tx, userId);
+    const mergedSessionAllergens = normalizeAllergens([
+      ...(activeCart?.sessionAllergens ?? []),
+      ...requestedSessionAllergens,
+    ]);
+    const effectiveProfile = {
+      ...profile,
+      allergens: normalizeAllergens([
+        ...profile.allergens,
+        ...mergedSessionAllergens,
+      ]),
+    };
+
+    const guardrail = evaluateDishForUser(
+      {
+        name: dish.dishName,
+        vegType: dish.vegType,
+        jainFriendly: dish.jainFriendly,
+        allergens: dish.allergens,
+      },
+      effectiveProfile,
+      { cuisine: dish.restaurantCuisine },
+    );
+    if (!guardrail.allowed) {
+      throw new AppError(
+        422,
+        "GUARDRAIL_VIOLATION",
+        "This dish is not allowed for the user's profile",
+        {
+          dish_id: dish.dishId,
+          blocked_reasons: guardrail.blocked_reasons,
+        },
+      );
+    }
+
+    if (
+      requestedSessionAllergens.length > 0 &&
+      activeCart &&
+      activeCart.restaurantId === dish.restaurantId
+    ) {
+      const existingItems = await tx
+        .select({
+          dishId: dishes.id,
+          dishName: dishes.name,
+          vegType: dishes.vegType,
+          jainFriendly: dishes.jainFriendly,
+          allergens: dishes.allergens,
+        })
+        .from(cartItems)
+        .innerJoin(dishes, eq(cartItems.dishId, dishes.id))
+        .where(eq(cartItems.cartId, activeCart.id));
+      const blockedItems = existingItems
+        .map((item) => ({
+          dish_id: item.dishId,
+          guardrail: evaluateDishForUser(
+            {
+              name: item.dishName,
+              vegType: item.vegType,
+              jainFriendly: item.jainFriendly,
+              allergens: item.allergens,
+            },
+            effectiveProfile,
+            { cuisine: dish.restaurantCuisine },
+          ),
+        }))
+        .filter((entry) => !entry.guardrail.allowed)
+        .map((entry) => ({
+          dish_id: entry.dish_id,
+          blocked_reasons: entry.guardrail.blocked_reasons,
+        }));
+      if (blockedItems.length > 0) {
+        throw new AppError(
+          422,
+          "GUARDRAIL_VIOLATION",
+          "Existing cart items are not allowed with the added session allergen exclusions",
+          { items: blockedItems },
+        );
+      }
+    }
 
     let cartId: string;
     if (activeCart && activeCart.restaurantId !== dish.restaurantId) {
@@ -387,6 +449,7 @@ export async function addCartItem(
             input.max_total_rupees === undefined
               ? null
               : capToPaise(input.max_total_rupees),
+          sessionAllergens: mergedSessionAllergens,
           updatedAt: now,
         })
         .returning({ id: carts.id });
@@ -401,7 +464,11 @@ export async function addCartItem(
           : capToPaise(input.max_total_rupees);
       await tx
         .update(carts)
-        .set({ maxTotalPaise: nextMaxTotal, updatedAt: now })
+        .set({
+          maxTotalPaise: nextMaxTotal,
+          sessionAllergens: mergedSessionAllergens,
+          updatedAt: now,
+        })
         .where(and(eq(carts.id, activeCart.id), eq(carts.status, "ACTIVE")));
       cartId = activeCart.id;
     } else {
@@ -415,6 +482,7 @@ export async function addCartItem(
             input.max_total_rupees === undefined
               ? null
               : capToPaise(input.max_total_rupees),
+          sessionAllergens: mergedSessionAllergens,
           updatedAt: now,
         })
         .returning({ id: carts.id });

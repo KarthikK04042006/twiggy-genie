@@ -188,6 +188,10 @@ export const carts = pgTable(
       .references(() => restaurants.id),
     status: text("status").$type<CartStatus>().notNull().default("ACTIVE"),
     maxTotalPaise: integer("max_total_paise"),
+    sessionAllergens: text("session_allergens")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
     ...timestamps,
   },
   (table) => [

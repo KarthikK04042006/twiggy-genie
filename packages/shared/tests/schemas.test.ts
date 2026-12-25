@@ -3,6 +3,8 @@ import {
   CITY_DEFAULTS,
   CITIES,
   evalTokenSchema,
+  mcpGetMenuInputSchema,
+  mcpSearchRestaurantsInputSchema,
   profileUpdateSchema,
   signupSchema,
 } from "../src/index.js";
@@ -45,5 +47,27 @@ describe("shared schemas", () => {
         address: { lat: 12.9 },
       }),
     ).toThrow();
+  });
+
+  it("uses compact MCP search and menu pagination defaults", () => {
+    expect(mcpSearchRestaurantsInputSchema.parse({}).limit).toBe(5);
+    expect(mcpSearchRestaurantsInputSchema.parse({ limit: 20 }).limit).toBe(20);
+    expect(mcpSearchRestaurantsInputSchema.safeParse({ limit: 21 }).success).toBe(
+      false,
+    );
+
+    expect(
+      mcpGetMenuInputSchema.parse({ restaurant_id: "R001" }),
+    ).toEqual({
+      restaurant_id: "R001",
+      page: 1,
+      page_size: 10,
+    });
+    expect(
+      mcpGetMenuInputSchema.safeParse({
+        restaurant_id: "R001",
+        page_size: 26,
+      }).success,
+    ).toBe(false);
   });
 });

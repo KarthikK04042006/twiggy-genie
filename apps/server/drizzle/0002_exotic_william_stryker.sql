@@ -1,0 +1,1 @@
+ALTER TABLE "carts" ADD COLUMN "session_allergens" text[] DEFAULT '{}'::text[] NOT NULL;
