@@ -101,6 +101,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const databaseUrl = (env.DATABASE_URL ?? "").trim();
   parseDatabaseUrl(databaseUrl);
 
+  const isProduction = env.NODE_ENV?.trim() === "production";
+
   const simulator: SimulatorConfig = {
     acceptAfterSeconds: parseInteger(
       env.SIM_ACCEPT_AFTER_SECONDS,
@@ -169,7 +171,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
         86_400_000,
       ),
     },
-    appNow: parseAppNow(env.APP_NOW),
+    appNow: isProduction ? null : parseAppNow(env.APP_NOW),
     confirmationTtlSeconds: parseInteger(
       env.CONFIRMATION_TTL_SECONDS,
       "CONFIRMATION_TTL_SECONDS",

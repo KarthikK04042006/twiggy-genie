@@ -607,5 +607,27 @@ describe("config", () => {
     expect(() =>
       loadConfig({ ...validEnv, TRAVEL_SPEED_KMH: "0" }),
     ).toThrow(/TRAVEL_SPEED_KMH/);
+
+    expect(
+      loadConfig({
+        ...validEnv,
+        NODE_ENV: "production",
+        APP_NOW: "2026-12-24T19:00:00+05:30",
+      }).appNow,
+    ).toBeNull();
+    expect(
+      loadConfig({
+        ...validEnv,
+        NODE_ENV: "production",
+        APP_NOW: "not-a-date",
+      }).appNow,
+    ).toBeNull();
+    expect(
+      loadConfig({
+        ...validEnv,
+        NODE_ENV: "development",
+        APP_NOW: "2026-12-24T19:00:00+05:30",
+      }).appNow?.toISOString(),
+    ).toBe("2026-12-24T13:30:00.000Z");
   });
 });

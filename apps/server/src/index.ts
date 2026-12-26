@@ -7,6 +7,12 @@ import { tickSimulator } from "./services/simulator-service.js";
 
 async function main(): Promise<void> {
   loadEnvFileIfPresent();
+  if (
+    process.env.NODE_ENV?.trim() === "production" &&
+    (process.env.APP_NOW?.trim() ?? "") !== ""
+  ) {
+    console.warn("Ignoring APP_NOW in production; using system clock");
+  }
   const config = loadConfig();
   const database = await createDatabase(config);
   await seedCityDefaults(database.db);
