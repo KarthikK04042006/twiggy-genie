@@ -11,4 +11,5 @@ eval-results/
 .env
 .env.*
 !.env.example
+.vercel/
 *.log
