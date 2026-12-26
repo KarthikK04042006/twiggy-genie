@@ -27,6 +27,7 @@ import {
   type LanguageModel,
 } from "ai";
 import type { GenieUIMessage } from "./chat-types";
+import { wrapToolsWithConfirmationGate } from "./confirmation-gate";
 import { GENIE_SYSTEM_PROMPT } from "./prompt";
 
 export const REQUIRED_GENIE_TOOLS = [
@@ -239,12 +240,13 @@ export async function runGenieChat(
   };
 
   try {
+    const gatedTools = wrapToolsWithConfirmationGate(tools, options.messages);
     const modelMessages = await convertToModelMessages(options.messages);
     const result = streamText({
       model: options.model,
       system: GENIE_SYSTEM_PROMPT,
       messages: modelMessages,
-      tools,
+      tools: gatedTools,
       stopWhen: stepCountIs(GENIE_MAX_STEPS),
       abortSignal: options.abortSignal,
       onError: () => undefined,
@@ -258,7 +260,7 @@ export async function runGenieChat(
 
     const stream = toUIMessageStream({
       stream: result.stream,
-      tools,
+      tools: gatedTools,
       originalMessages: options.messages,
       messageMetadata: ({ part }) => {
         if (part.type === "finish") {
