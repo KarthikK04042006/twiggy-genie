@@ -1,4 +1,4 @@
-﻿import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { ConfigError, getServerUrl, loadLlmConfig } from "../src/lib/env";
 
 function env(values: Record<string, string | undefined>): NodeJS.ProcessEnv {
@@ -50,6 +50,21 @@ describe("web env config", () => {
       model: "vendor/model",
       apiKey: "shared-key",
       baseUrl: "https://openrouter.ai/api/v1",
+    });
+  });
+
+  it("loads gemini with OpenAI-compatible base URL and GEMINI_API_KEY fallback", () => {
+    expect(
+      loadLlmConfig(env({
+        LLM_PROVIDER: "gemini",
+        LLM_MODEL: "gemini-3.8-flash",
+        GEMINI_API_KEY: "gemini-key",
+      })),
+    ).toEqual({
+      provider: "gemini",
+      model: "gemini-3.8-flash",
+      apiKey: "gemini-key",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/",
     });
   });
 

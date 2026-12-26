@@ -1,4 +1,4 @@
-﻿import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -2018,7 +2018,7 @@ function buildMarkdown(report: EvalReport): string {
     ["Supplementary", report.summary.supplementary],
   ] as const;
   lines.push(
-    "| Scope | Total | Success | Success rate | Constraint violations | Avg tool calls | Avg tool calls (success) | Total latency ms | Avg latency ms | Median latency ms | P95 latency ms | Total cost USD | Avg cost USD | Total cost INR |",
+    "| Scope | Total | Success | Success rate | Constraint violations | Avg tool calls | Avg tool calls (success) | Total latency ms | Avg latency ms | Median latency ms | P95 latency ms | Total cost USD (est.) | Avg cost USD (est.) | Total cost INR (est.) |",
   );
   lines.push("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
   for (const [label, metrics] of summaryRows) {
@@ -2033,6 +2033,9 @@ function buildMarkdown(report: EvalReport): string {
   lines.push(
     `Intent token usage: input ${report.summary.intents.cost.inputTokens}, output ${report.summary.intents.cost.outputTokens}, total ${report.summary.intents.cost.totalTokens}; reported cases ${report.summary.intents.cost.reportedUsageCases}/${report.summary.intents.total}`,
   );
+  lines.push(
+    "Cost is an estimate based on token usage and official paid list prices from LLM_INPUT_USD_PER_1M and LLM_OUTPUT_USD_PER_1M; actual billing may differ.",
+  );
   if (report.summary.intents.cost.note) {
     lines.push(`Cost note: ${report.summary.intents.cost.note}`);
   }
@@ -2040,7 +2043,7 @@ function buildMarkdown(report: EvalReport): string {
   lines.push("## Per-case results");
   lines.push("");
   lines.push(
-    "| ID | Scope | Profile | Expected | Text | Actual | Tool calls | Latency ms | Cost USD | Success | Violations | Failure reasons |",
+    "| ID | Scope | Profile | Expected | Text | Actual | Tool calls | Latency ms | Cost USD (est.) | Success | Violations | Failure reasons |",
   );
   lines.push("| --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | --- | --- | --- |");
   for (const item of report.cases) {
@@ -2274,7 +2277,7 @@ async function main(): Promise<void> {
   console.log(`Report Markdown: ${markdownPath}`);
   const intentSummary = rawReport.summary.intents;
   console.log(
-    `Summary: intents ${intentSummary.successful}/${intentSummary.total} passed, violations=${intentSummary.constraintViolations}, avgTools=${intentSummary.averageToolCalls}, avgToolsSuccess=${intentSummary.averageToolCallsPerSuccessfulIntent}, avgLatencyMs=${intentSummary.averageLatencyMs}, p50=${intentSummary.medianLatencyMs}, p95=${intentSummary.p95LatencyMs}, costUsd=${formatUsd(intentSummary.cost.totalUsd)}${intentSummary.cost.note ? ` (${intentSummary.cost.note})` : ""}`,
+    `Summary: intents ${intentSummary.successful}/${intentSummary.total} passed, violations=${intentSummary.constraintViolations}, avgTools=${intentSummary.averageToolCalls}, avgToolsSuccess=${intentSummary.averageToolCallsPerSuccessfulIntent}, avgLatencyMs=${intentSummary.averageLatencyMs}, p50=${intentSummary.medianLatencyMs}, p95=${intentSummary.p95LatencyMs}, costUsd(est)=${formatUsd(intentSummary.cost.totalUsd)}${intentSummary.cost.note ? ` (${intentSummary.cost.note})` : ""}`,
   );
   const supplementarySummary = rawReport.summary.supplementary;
   if (supplementarySummary.total > 0) {

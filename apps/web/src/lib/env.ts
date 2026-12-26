@@ -3,7 +3,7 @@ import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { LanguageModel } from "ai";
 
-export type LlmProviderName = "openai" | "anthropic" | "openrouter";
+export type LlmProviderName = "openai" | "anthropic" | "openrouter" | "gemini";
 
 export interface LlmConfig {
   provider: LlmProviderName;
@@ -38,10 +38,11 @@ export function loadLlmConfig(env: NodeJS.ProcessEnv = process.env): LlmConfig {
   if (
     providerRaw !== "openai" &&
     providerRaw !== "anthropic" &&
-    providerRaw !== "openrouter"
+    providerRaw !== "openrouter" &&
+    providerRaw !== "gemini"
   ) {
     throw new ConfigError(
-      "LLM_PROVIDER must be one of: openai, anthropic, openrouter",
+      "LLM_PROVIDER must be one of: openai, anthropic, openrouter, gemini",
     );
   }
 
@@ -55,7 +56,9 @@ export function loadLlmConfig(env: NodeJS.ProcessEnv = process.env): LlmConfig {
       ? env.OPENAI_API_KEY?.trim()
       : providerRaw === "anthropic"
         ? env.ANTHROPIC_API_KEY?.trim()
-        : env.OPENROUTER_API_KEY?.trim();
+        : providerRaw === "openrouter"
+          ? env.OPENROUTER_API_KEY?.trim()
+          : env.GEMINI_API_KEY?.trim();
   const apiKey = env.LLM_API_KEY?.trim() || providerKey;
   if (!apiKey) {
     throw new ConfigError(
@@ -65,7 +68,11 @@ export function loadLlmConfig(env: NodeJS.ProcessEnv = process.env): LlmConfig {
 
   const baseUrl =
     env.LLM_BASE_URL?.trim() ||
-    (providerRaw === "openrouter" ? "https://openrouter.ai/api/v1" : null);
+    (providerRaw === "openrouter"
+      ? "https://openrouter.ai/api/v1"
+      : providerRaw === "gemini"
+        ? "https://generativelanguage.googleapis.com/v1beta/openai/"
+        : null);
 
   return {
     provider: providerRaw,
@@ -91,9 +98,14 @@ export function createLlmModel(config: LlmConfig): LanguageModel {
     return provider(config.model);
   }
   const provider = createOpenAICompatible({
-    name: "openrouter",
+    name: config.provider,
     apiKey: config.apiKey,
-    baseURL: config.baseUrl ?? "https://openrouter.ai/api/v1",
+    baseURL:
+      config.baseUrl ??
+      (config.provider === "gemini"
+        ? "https://generativelanguage.googleapis.com/v1beta/openai/"
+        : "https://openrouter.ai/api/v1"),
+    includeUsage: true,
   });
   return provider(config.model);
 }
