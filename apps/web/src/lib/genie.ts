@@ -80,6 +80,107 @@ export const CHAT_MAX_MESSAGES = 100;
 export const CHAT_MAX_TOTAL_TEXT = 200_000;
 export const GENIE_MAX_STEPS = 16;
 
+export const RATE_LIMIT_USER_MESSAGE =
+  "The AI service is busy right now. Please try again in a minute.";
+export const SERVICE_UNAVAILABLE_USER_MESSAGE =
+  "The AI service is temporarily unavailable. Please try again in a minute.";
+export const TIMEOUT_USER_MESSAGE =
+  "The request took too long. Please try again in a minute.";
+export const GENERIC_CHAT_ERROR_MESSAGE =
+  "The assistant could not complete this request.";
+
+export type StreamErrorKind =
+  | "rate_limit"
+  | "unavailable"
+  | "timeout"
+  | "unknown";
+
+export interface StreamErrorSummary {
+  kind: StreamErrorKind;
+  name: string;
+  statusCode: number | null;
+}
+
+function collectErrorChain(error: unknown, maxDepth = 5): unknown[] {
+  const chain: unknown[] = [];
+  let current: unknown = error;
+  for (let depth = 0; depth < maxDepth && current !== undefined && current !== null; depth += 1) {
+    chain.push(current);
+    if (typeof current !== "object") {
+      break;
+    }
+    const record = current as Record<string, unknown>;
+    if ("lastError" in record && record.lastError !== undefined && record.lastError !== current) {
+      current = record.lastError;
+    } else if ("cause" in record && record.cause !== undefined && record.cause !== current) {
+      current = record.cause;
+    } else if (Array.isArray(record.errors) && record.errors.length > 0) {
+      current = record.errors[record.errors.length - 1];
+    } else {
+      break;
+    }
+  }
+  return chain;
+}
+
+export function summarizeStreamError(error: unknown): StreamErrorSummary {
+  const chain = collectErrorChain(error);
+  let name = "Error";
+  let statusCode: number | null = null;
+  let kind: StreamErrorKind = "unknown";
+
+  for (const item of chain) {
+    if (typeof item !== "object" || item === null) {
+      continue;
+    }
+    const record = item as Record<string, unknown>;
+    if (typeof record.name === "string" && record.name.length > 0 && name === "Error") {
+      name = record.name;
+    }
+    if (typeof record.statusCode === "number" && Number.isInteger(record.statusCode)) {
+      statusCode = record.statusCode;
+      if (record.statusCode === 429) {
+        kind = "rate_limit";
+      } else if (record.statusCode === 503 && kind === "unknown") {
+        kind = "unavailable";
+      }
+    }
+    const message = typeof record.message === "string" ? record.message : "";
+    if (
+      kind === "unknown" &&
+      /\b(?:429|too many requests|rate[- ]?limit|resource_exhausted|quota)\b/i.test(message)
+    ) {
+      kind = "rate_limit";
+    } else if (
+      kind === "unknown" &&
+      /\b(?:503|service unavailable|overloaded)\b/i.test(message)
+    ) {
+      kind = "unavailable";
+    } else if (
+      kind === "unknown" &&
+      (record.name === "TimeoutError" || /\btimed?\s*out\b/i.test(message))
+    ) {
+      kind = "timeout";
+    }
+  }
+
+  return { kind, name, statusCode };
+}
+
+export function toSafeChatErrorMessage(error: unknown): string {
+  const { kind } = summarizeStreamError(error);
+  if (kind === "rate_limit") {
+    return RATE_LIMIT_USER_MESSAGE;
+  }
+  if (kind === "unavailable") {
+    return SERVICE_UNAVAILABLE_USER_MESSAGE;
+  }
+  if (kind === "timeout") {
+    return TIMEOUT_USER_MESSAGE;
+  }
+  return GENERIC_CHAT_ERROR_MESSAGE;
+}
+
 export class UpstreamError extends Error {
   constructor(message: string) {
     super(message);
@@ -248,8 +349,11 @@ export async function runGenieChat(
       messages: modelMessages,
       tools: gatedTools,
       stopWhen: stepCountIs(GENIE_MAX_STEPS),
+      maxRetries: 1,
       abortSignal: options.abortSignal,
-      onError: () => undefined,
+      onError: ({ error }) => {
+        console.error("Genie stream error", summarizeStreamError(error));
+      },
       onAbort: async () => {
         await closeClient();
       },
@@ -268,7 +372,7 @@ export async function runGenieChat(
         }
         return undefined;
       },
-      onError: () => "The assistant could not complete this request.",
+      onError: (error) => toSafeChatErrorMessage(error),
       onEnd: async () => {
         await closeClient();
       },

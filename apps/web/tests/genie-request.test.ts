@@ -2,9 +2,15 @@ import { describe, expect, it } from "vitest";
 import {
   CHAT_MAX_MESSAGES,
   GENIE_MAX_STEPS,
+  GENERIC_CHAT_ERROR_MESSAGE,
   parseBearerToken,
   parseChatRequest,
+  RATE_LIMIT_USER_MESSAGE,
   REQUIRED_GENIE_TOOLS,
+  SERVICE_UNAVAILABLE_USER_MESSAGE,
+  summarizeStreamError,
+  TIMEOUT_USER_MESSAGE,
+  toSafeChatErrorMessage,
 } from "../src/lib/genie";
 import { GENIE_SYSTEM_PROMPT } from "../src/lib/prompt";
 
@@ -96,5 +102,49 @@ describe("genie tool contract", () => {
     expect(GENIE_SYSTEM_PROMPT).toContain("Omit city from search_restaurants");
     expect(GENIE_SYSTEM_PROMPT).toContain("Never guess a city");
     expect(GENIE_SYSTEM_PROMPT).toContain("Do not claim a diet or allergen conflict unless");
+  });
+});
+
+describe("safe chat stream error mapping", () => {
+  it("maps 429 and RetryError-wrapped rate limits without leaking details", () => {
+    const wrapped = {
+      name: "AI_RetryError",
+      message: "Failed after 3 attempts. secret-key-must-not-leak",
+      lastError: {
+        name: "AI_APICallError",
+        statusCode: 429,
+        message: "Too Many Requests",
+        responseBody: "internal-provider-payload",
+      },
+    };
+    expect(toSafeChatErrorMessage(wrapped)).toBe(RATE_LIMIT_USER_MESSAGE);
+    expect(toSafeChatErrorMessage(wrapped)).not.toContain("secret-key");
+    expect(toSafeChatErrorMessage(wrapped)).not.toContain("internal-provider");
+    expect(summarizeStreamError(wrapped)).toEqual({
+      kind: "rate_limit",
+      name: "AI_RetryError",
+      statusCode: 429,
+    });
+
+    const textOnly = new Error("AI_APICallError: Too Many Requests");
+    expect(toSafeChatErrorMessage(textOnly)).toBe(RATE_LIMIT_USER_MESSAGE);
+  });
+
+  it("maps 503 and timeout errors safely and hides unknown error details", () => {
+    expect(
+      toSafeChatErrorMessage({ name: "AI_APICallError", statusCode: 503 }),
+    ).toBe(SERVICE_UNAVAILABLE_USER_MESSAGE);
+
+    const timeout = new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    expect(toSafeChatErrorMessage(timeout)).toBe(TIMEOUT_USER_MESSAGE);
+
+    const unknown = new Error("boom: sensitive-token-value");
+    expect(toSafeChatErrorMessage(unknown)).toBe(GENERIC_CHAT_ERROR_MESSAGE);
+    expect(toSafeChatErrorMessage(unknown)).not.toContain("sensitive-token-value");
+    expect(summarizeStreamError(unknown)).toEqual({
+      kind: "unknown",
+      name: "Error",
+      statusCode: null,
+    });
   });
 });
