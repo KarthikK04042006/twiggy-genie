@@ -144,7 +144,9 @@ export const moneyRupeesSchema = z
 
 export const restaurantSearchSchema = z
   .strictObject({
-    city: citySchema.optional(),
+    city: citySchema
+      .optional()
+      .describe("Omit to use the authenticated user's saved profile city; never guess a city."),
     cuisine: z.string().trim().min(1, "cuisine cannot be empty").max(100).optional(),
     q: z.string().trim().min(1, "q cannot be empty").max(100).optional(),
     query: z.string().trim().min(1, "query cannot be empty").max(100).optional(),

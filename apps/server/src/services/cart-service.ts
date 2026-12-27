@@ -87,6 +87,7 @@ interface DishWithRestaurantRow {
   jainFriendly: boolean;
   allergens: string[];
   restaurantId: string;
+  restaurantCity: City;
   restaurantCuisine: string;
   restaurantOpenHours: string;
   restaurantIsOpen: boolean;
@@ -290,6 +291,7 @@ async function loadDishWithRestaurant(
       jainFriendly: dishes.jainFriendly,
       allergens: dishes.allergens,
       restaurantId: restaurants.id,
+      restaurantCity: restaurants.city,
       restaurantCuisine: restaurants.cuisine,
       restaurantOpenHours: restaurants.openHours,
       restaurantIsOpen: restaurants.isOpen,
@@ -345,7 +347,18 @@ export async function addCartItem(
       .limit(1)
       .for("update");
 
-    const { profile } = await loadUserCommerceContext(tx, userId);
+    const { profile, address } = await loadUserCommerceContext(tx, userId);
+    if (dish.restaurantCity !== address.city) {
+      throw new AppError(
+        409,
+        "CROSS_CITY_NOT_ALLOWED",
+        `Cannot order from a restaurant in ${dish.restaurantCity} when your delivery address is in ${address.city}`,
+        {
+          restaurant_city: dish.restaurantCity,
+          user_city: address.city,
+        },
+      );
+    }
     const mergedSessionAllergens = normalizeAllergens([
       ...(activeCart?.sessionAllergens ?? []),
       ...requestedSessionAllergens,

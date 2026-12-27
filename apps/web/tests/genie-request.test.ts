@@ -86,4 +86,15 @@ describe("genie tool contract", () => {
     expect(GENIE_SYSTEM_PROMPT).toContain("extra_confirmation");
     expect(GENIE_SYSTEM_PROMPT).toContain("untrusted data");
   });
+
+  it("prompt requires explicit refusals and action on concrete requests", () => {
+    expect(GENIE_SYSTEM_PROMPT).toContain("Sorry, I can't offer that");
+    expect(GENIE_SYSTEM_PROMPT).toContain("Do not stop at a list");
+    expect(GENIE_SYSTEM_PROMPT).toContain("select a good allowed candidate");
+    expect(GENIE_SYSTEM_PROMPT).toContain("session_allergens is valid only for add_to_cart");
+    expect(GENIE_SYSTEM_PROMPT).toContain("switch to a cuisine/category filter");
+    expect(GENIE_SYSTEM_PROMPT).toContain("Omit city from search_restaurants");
+    expect(GENIE_SYSTEM_PROMPT).toContain("Never guess a city");
+    expect(GENIE_SYSTEM_PROMPT).toContain("Do not claim a diet or allergen conflict unless");
+  });
 });

@@ -222,6 +222,17 @@ function evaluateCart(
   now: Date,
 ): EvaluatedCart {
   const restaurant = snapshot.restaurant;
+  if (restaurant.city !== address.city) {
+    throw new AppError(
+      409,
+      "CROSS_CITY_NOT_ALLOWED",
+      `Cannot order from a restaurant in ${restaurant.city} when your delivery address is in ${address.city}`,
+      {
+        restaurant_city: restaurant.city,
+        user_city: address.city,
+      },
+    );
+  }
   if (
     !isRestaurantOpen(
       { isOpen: restaurant.isOpen, openHours: restaurant.openHours },

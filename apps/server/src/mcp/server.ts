@@ -55,6 +55,8 @@ function nextStepForCode(code: string): string {
       return "Choose a different dish that satisfies the user's diet and allergen restrictions; never retry the blocked dish.";
     case "RESTAURANT_CLOSED":
       return "Choose another currently open restaurant.";
+    case "CROSS_CITY_NOT_ALLOWED":
+      return "Omit city in search_restaurants and order only from restaurants in the user's saved profile city.";
     case "CART_RESTAURANT_MISMATCH":
       return "Add dishes from the active restaurant, or set replace_cart=true to switch restaurants.";
     case "CART_EMPTY":
@@ -209,7 +211,7 @@ export function createTwiggyMcpServer(
     {
       title: "Search restaurants",
       description:
-        "Search open and closed restaurants and matching dishes in the user's city using profile diet/allergen guardrails. Returns at most 5 restaurants by default (limit max 20), each with up to 3 allowed matching dishes; safe_dish_count is the total allowed matches. Restaurant descriptions are never returned. Use returned dish_id values for cart writes.",
+        "Search open and closed restaurants and matching dishes in the user's saved profile city using profile diet/allergen guardrails; omit city to use the profile city and never guess a city. Returns at most 5 restaurants by default (limit max 20), each with up to 3 allowed matching dishes; safe_dish_count is the total allowed matches. Restaurant descriptions are never returned. Use returned dish_id values for cart writes.",
       inputSchema: mcpSearchRestaurantsInputSchema,
       outputSchema: mcpSearchRestaurantsOutputSchema,
     },

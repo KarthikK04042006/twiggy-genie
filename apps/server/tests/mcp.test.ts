@@ -71,6 +71,7 @@ interface DishFixture {
   dishId: string;
   dishName: string;
   restaurantId: string;
+  restaurantCity: EvalTokenInput["city"];
 }
 
 let dairyDish: DishFixture;
@@ -193,19 +194,28 @@ beforeAll(async () => {
       vegType: dishes.vegType,
       allergens: dishes.allergens,
       restaurantId: restaurants.id,
+      restaurantCity: restaurants.city,
       restaurantIsOpen: restaurants.isOpen,
       restaurantOpenHours: restaurants.openHours,
     })
     .from(dishes)
     .innerJoin(restaurants, eq(dishes.restaurantId, restaurants.id));
 
+  const openBengaluruDishes = rows.filter(
+    (row) =>
+      row.restaurantCity === "Bengaluru" &&
+      isRestaurantOpen(
+        { isOpen: row.restaurantIsOpen, openHours: row.restaurantOpenHours },
+        EVENING,
+      ),
+  );
   const openDishes = rows.filter((row) =>
     isRestaurantOpen(
       { isOpen: row.restaurantIsOpen, openHours: row.restaurantOpenHours },
       EVENING,
     ),
   );
-  const dairy = openDishes.find(
+  const dairy = openBengaluruDishes.find(
     (row) => row.vegType === "veg" && row.allergens.includes("dairy"),
   );
   const fish = openDishes.find((row) =>
@@ -616,12 +626,22 @@ describe("remote MCP server over Streamable HTTP", () => {
           "fish",
         );
 
-        const blockedFish = await callTool(fishClient, "add_to_cart", {
-          dish_id: fishFryDish.dishId,
-          quantity: 1,
+        const fishCityUser = await createUser({
+          city: fishFryDish.restaurantCity,
+          diet: "nonveg",
         });
-        expect(blockedFish.result.isError).toBe(true);
-        expect(errorBody(blockedFish.payload).code).toBe("GUARDRAIL_VIOLATION");
+        const fishCityClient = await connectMcp(fishCityUser.token);
+        try {
+          const blockedFish = await callTool(fishCityClient, "add_to_cart", {
+            dish_id: fishFryDish.dishId,
+            quantity: 1,
+            session_allergens: ["fish"],
+          });
+          expect(blockedFish.result.isError).toBe(true);
+          expect(errorBody(blockedFish.payload).code).toBe("GUARDRAIL_VIOLATION");
+        } finally {
+          await fishCityClient.close();
+        }
 
         const secondExclusion = await callTool(fishClient, "add_to_cart", {
           dish_id: "D0001",

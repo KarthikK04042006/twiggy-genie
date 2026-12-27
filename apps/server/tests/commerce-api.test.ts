@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { EvalTokenInput } from "@twiggy/shared";
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import type { Express } from "express";
 import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -73,6 +73,7 @@ let app: Express;
 interface DishFixture {
   id: string;
   restaurantId: string;
+  city: EvalTokenInput["city"];
   name: string;
 }
 
@@ -181,11 +182,15 @@ beforeAll(async () => {
     })
     .from(dishes);
 
+  const isOpenBengaluru = (restaurantId: string): boolean =>
+    restaurantById.get(restaurantId)?.city === "Bengaluru" &&
+    openRestaurantIds.has(restaurantId);
+
   const other = dishRows.find(
     (dish) =>
       dish.restaurantId !== "R001" &&
       dish.vegType === "veg" &&
-      openRestaurantIds.has(dish.restaurantId),
+      isOpenBengaluru(dish.restaurantId),
   );
   const closed = dishRows.find(
     (dish) => !restaurantById.get(dish.restaurantId)?.isOpen,
@@ -193,7 +198,7 @@ beforeAll(async () => {
   const peanut = dishRows.find(
     (dish) =>
       dish.allergens.includes("peanut") &&
-      openRestaurantIds.has(dish.restaurantId),
+      isOpenBengaluru(dish.restaurantId),
   );
   const fish = dishRows.find(
     (dish) =>
@@ -203,11 +208,13 @@ beforeAll(async () => {
   if (!other || !closed || !peanut || !fish) {
     throw new Error("Expected dataset fixtures were not found");
   }
-  otherOpenDish = other;
-  closedDish = closed;
+  const cityOf = (restaurantId: string): EvalTokenInput["city"] =>
+    restaurantById.get(restaurantId)?.city ?? "Bengaluru";
+  otherOpenDish = { ...other, city: cityOf(other.restaurantId) };
+  closedDish = { ...closed, city: cityOf(closed.restaurantId) };
   closedRestaurantId = closed.restaurantId;
-  peanutDish = peanut;
-  fishFryDish = fish;
+  peanutDish = { ...peanut, city: cityOf(peanut.restaurantId) };
+  fishFryDish = { ...fish, city: cityOf(fish.restaurantId) };
 });
 
 beforeEach(() => {
@@ -451,6 +458,50 @@ describe("restaurant search and menus", () => {
     expect(bengaluru.status).toBe(200);
     expect(bengaluru.body.results).toEqual([]);
   });
+
+  it("blocks cross-city add_to_cart and preview_order in code", async () => {
+    const [bengaluruDish] = await db
+      .select({ id: dishes.id, restaurantId: dishes.restaurantId })
+      .from(dishes)
+      .innerJoin(restaurants, eq(dishes.restaurantId, restaurants.id))
+      .where(
+        and(
+          eq(restaurants.city, "Bengaluru"),
+          eq(restaurants.isOpen, true),
+          eq(dishes.vegType, "veg"),
+        ),
+      )
+      .limit(1);
+    expect(bengaluruDish).toBeDefined();
+
+    const mumbaiUser = await createUser({ city: "Mumbai", diet: "veg" });
+    const crossAdd = await addItem(mumbaiUser.token, {
+      dish_id: bengaluruDish!.id,
+      quantity: 1,
+    });
+    expect(crossAdd.status).toBe(409);
+    expect(crossAdd.body.error.code).toBe("CROSS_CITY_NOT_ALLOWED");
+
+    const bengaluruUser = await createUser({ city: "Bengaluru", diet: "veg" });
+    const okAdd = await addItem(bengaluruUser.token, {
+      dish_id: bengaluruDish!.id,
+      quantity: 1,
+    });
+    expect(okAdd.status).toBe(200);
+
+    const moved = await request(app)
+      .patch("/api/me")
+      .set(auth(bengaluruUser.token))
+      .send({ address: { city: "Pune" } });
+    expect(moved.status).toBe(200);
+
+    const crossPreview = await request(app)
+      .post("/api/orders/preview")
+      .set(auth(bengaluruUser.token))
+      .send({});
+    expect(crossPreview.status).toBe(409);
+    expect(crossPreview.body.error.code).toBe("CROSS_CITY_NOT_ALLOWED");
+  });
 });
 
 describe("cart operations and guardrails", () => {
@@ -657,6 +708,7 @@ describe("cart operations and guardrails", () => {
     );
 
     const fishUser = await createUser({
+      city: fishFryDish.city,
       diet: "nonveg",
       allergens: ["fish"],
     });

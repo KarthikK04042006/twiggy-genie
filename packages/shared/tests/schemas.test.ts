@@ -70,4 +70,11 @@ describe("shared schemas", () => {
       }).success,
     ).toBe(false);
   });
+
+  it("guides search callers to omit city for profile-scoped results", () => {
+    expect(mcpSearchRestaurantsInputSchema.shape.city.description).toContain(
+      "saved profile city",
+    );
+    expect(mcpSearchRestaurantsInputSchema.parse({}).city).toBeUndefined();
+  });
 });
