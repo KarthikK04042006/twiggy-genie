@@ -3,6 +3,8 @@ import {
   CHAT_MAX_MESSAGES,
   GENIE_MAX_STEPS,
   GENERIC_CHAT_ERROR_MESSAGE,
+  INVALID_TOOL_INPUT_USER_MESSAGE,
+  normalizeOptionalRupeesInput,
   parseBearerToken,
   parseChatRequest,
   RATE_LIMIT_USER_MESSAGE,
@@ -11,6 +13,8 @@ import {
   summarizeStreamError,
   TIMEOUT_USER_MESSAGE,
   toSafeChatErrorMessage,
+  webAddToCartInputSchema,
+  webPreviewOrderInputSchema,
 } from "../src/lib/genie";
 import { GENIE_SYSTEM_PROMPT } from "../src/lib/prompt";
 
@@ -124,6 +128,7 @@ describe("safe chat stream error mapping", () => {
       kind: "rate_limit",
       name: "AI_RetryError",
       statusCode: 429,
+      code: null,
     });
 
     const textOnly = new Error("AI_APICallError: Too Many Requests");
@@ -145,6 +150,73 @@ describe("safe chat stream error mapping", () => {
       kind: "unknown",
       name: "Error",
       statusCode: null,
+      code: null,
     });
+  });
+
+  it("maps invalid tool input and safe rule errors without leaking raw details", () => {
+    expect(
+      toSafeChatErrorMessage({
+        name: "AI_InvalidToolInputError",
+        message: "Invalid input for tool preview_order: internal stack",
+      }),
+    ).toBe(INVALID_TOOL_INPUT_USER_MESSAGE);
+
+    expect(
+      toSafeChatErrorMessage({
+        code: "MAX_TOTAL_EXCEEDED",
+        message: "raw details secret",
+      }),
+    ).toBe("The order total exceeds your spoken maximum limit.");
+
+    expect(
+      toSafeChatErrorMessage({
+        error: { code: "CROSS_CITY_NOT_ALLOWED", message: "raw details" },
+      }),
+    ).toBe("You can only order from restaurants in your saved delivery city.");
+  });
+
+  it("normalizes exact numeric string and empty string max_total_rupees without weakening validation", () => {
+    expect(normalizeOptionalRupeesInput("300")).toBe(300);
+    expect(normalizeOptionalRupeesInput("300.50")).toBe(300.5);
+    expect(normalizeOptionalRupeesInput("null")).toBeUndefined();
+    expect(normalizeOptionalRupeesInput("")).toBeUndefined();
+    expect(normalizeOptionalRupeesInput(null)).toBeNull();
+
+    expect(
+      webPreviewOrderInputSchema.parse({ max_total_rupees: "300" }),
+    ).toEqual({ max_total_rupees: 300 });
+    expect(
+      webPreviewOrderInputSchema.parse({ max_total_rupees: "null" }),
+    ).toEqual({ max_total_rupees: undefined });
+    expect(
+      webPreviewOrderInputSchema.parse({ max_total_rupees: null }),
+    ).toEqual({ max_total_rupees: null });
+    expect(
+      webAddToCartInputSchema.parse({
+        dish_id: "D0001",
+        quantity: 1,
+        max_total_rupees: "300",
+      }),
+    ).toMatchObject({ dish_id: "D0001", quantity: 1, max_total_rupees: 300 });
+
+    expect(
+      webPreviewOrderInputSchema.safeParse({ max_total_rupees: "abc" }).success,
+    ).toBe(false);
+    expect(
+      webPreviewOrderInputSchema.safeParse({ max_total_rupees: "-10" }).success,
+    ).toBe(false);
+    expect(
+      webPreviewOrderInputSchema.safeParse({ max_total_rupees: "300.123" })
+        .success,
+    ).toBe(false);
+    expect(
+      webAddToCartInputSchema.safeParse({ dish_id: "D0001", quantity: "2" })
+        .success,
+    ).toBe(false);
+    expect(
+      webAddToCartInputSchema.safeParse({ dish_id: "bad-id", quantity: 1 })
+        .success,
+    ).toBe(false);
   });
 });

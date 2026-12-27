@@ -26,6 +26,7 @@ import {
   toUIMessageStream,
   type LanguageModel,
 } from "ai";
+import { z } from "zod";
 import type { GenieUIMessage } from "./chat-types";
 import { wrapToolsWithConfirmationGate } from "./confirmation-gate";
 import { GENIE_SYSTEM_PROMPT } from "./prompt";
@@ -41,6 +42,35 @@ export const REQUIRED_GENIE_TOOLS = [
   "cancel_order",
 ] as const;
 
+export function normalizeOptionalRupeesInput(value: unknown): unknown {
+  if (typeof value !== "string") {
+    return value;
+  }
+  const trimmed = value.trim();
+  if (trimmed === "" || trimmed.toLowerCase() === "null") {
+    return undefined;
+  }
+  if (/^\d+(?:\.\d{1,2})?$/.test(trimmed)) {
+    return Number(trimmed);
+  }
+  return value;
+}
+
+const webMaxTotalRupeesSchema = z.preprocess(
+  normalizeOptionalRupeesInput,
+  mcpPreviewOrderInputSchema.shape.max_total_rupees,
+);
+
+export const webAddToCartInputSchema = z.strictObject({
+  ...mcpAddToCartInputSchema.shape,
+  max_total_rupees: webMaxTotalRupeesSchema,
+});
+
+export const webPreviewOrderInputSchema = z.strictObject({
+  ...mcpPreviewOrderInputSchema.shape,
+  max_total_rupees: webMaxTotalRupeesSchema,
+});
+
 export const GENIE_TOOL_SCHEMAS = {
   search_restaurants: {
     inputSchema: mcpSearchRestaurantsInputSchema,
@@ -51,7 +81,7 @@ export const GENIE_TOOL_SCHEMAS = {
     outputSchema: mcpGetMenuOutputSchema,
   },
   add_to_cart: {
-    inputSchema: mcpAddToCartInputSchema,
+    inputSchema: webAddToCartInputSchema,
     outputSchema: mcpAddToCartOutputSchema,
   },
   view_cart: {
@@ -59,7 +89,7 @@ export const GENIE_TOOL_SCHEMAS = {
     outputSchema: mcpViewCartOutputSchema,
   },
   preview_order: {
-    inputSchema: mcpPreviewOrderInputSchema,
+    inputSchema: webPreviewOrderInputSchema,
     outputSchema: mcpPreviewOrderOutputSchema,
   },
   place_order: {
@@ -86,19 +116,52 @@ export const SERVICE_UNAVAILABLE_USER_MESSAGE =
   "The AI service is temporarily unavailable. Please try again in a minute.";
 export const TIMEOUT_USER_MESSAGE =
   "The request took too long. Please try again in a minute.";
+export const INVALID_TOOL_INPUT_USER_MESSAGE =
+  "The assistant sent invalid parameters for that action. Please try again.";
 export const GENERIC_CHAT_ERROR_MESSAGE =
   "The assistant could not complete this request.";
+
+const SAFE_RULE_ERROR_MESSAGES: Record<string, string> = {
+  RESTAURANT_CLOSED: "This restaurant is currently closed.",
+  GUARDRAIL_VIOLATION:
+    "That dish is blocked by your diet or allergen profile.",
+  CROSS_CITY_NOT_ALLOWED:
+    "You can only order from restaurants in your saved delivery city.",
+  CART_RESTAURANT_MISMATCH:
+    "Your cart already has items from another restaurant.",
+  CART_EMPTY: "Your cart is empty.",
+  MAX_TOTAL_EXCEEDED: "The order total exceeds your spoken maximum limit.",
+  CONFIRMATION_REQUIRED:
+    "Please review the order preview and explicitly confirm before placing the order.",
+  CONFIRMATION_INVALID:
+    "The order confirmation is invalid. Please preview the order again.",
+  CONFIRMATION_EXPIRED:
+    "The order confirmation expired. Please preview the order again.",
+  CONFIRMATION_USED: "That order confirmation was already used.",
+  CONFIRMATION_STALE:
+    "Your cart changed since the preview. Please preview the order again.",
+  EXTRA_CONFIRMATION_REQUIRED:
+    "Orders above Rs 2,000 require a separate explicit confirmation.",
+  OVER_BUDGET_ACKNOWLEDGEMENT_REQUIRED:
+    "Please explicitly confirm going over your default budget.",
+  QUANTITY_LIMIT_EXCEEDED: "Quantity must be between 1 and 20.",
+  CANNOT_CANCEL: "This order can no longer be cancelled.",
+  NOT_FOUND: "The requested item could not be found.",
+};
 
 export type StreamErrorKind =
   | "rate_limit"
   | "unavailable"
   | "timeout"
+  | "invalid_tool_input"
+  | "rule_error"
   | "unknown";
 
 export interface StreamErrorSummary {
   kind: StreamErrorKind;
   name: string;
   statusCode: number | null;
+  code: string | null;
 }
 
 function collectErrorChain(error: unknown, maxDepth = 5): unknown[] {
@@ -127,6 +190,7 @@ export function summarizeStreamError(error: unknown): StreamErrorSummary {
   const chain = collectErrorChain(error);
   let name = "Error";
   let statusCode: number | null = null;
+  let code: string | null = null;
   let kind: StreamErrorKind = "unknown";
 
   for (const item of chain) {
@@ -136,6 +200,28 @@ export function summarizeStreamError(error: unknown): StreamErrorSummary {
     const record = item as Record<string, unknown>;
     if (typeof record.name === "string" && record.name.length > 0 && name === "Error") {
       name = record.name;
+    }
+    if (
+      code === null &&
+      typeof record.code === "string" &&
+      record.code in SAFE_RULE_ERROR_MESSAGES
+    ) {
+      code = record.code;
+      if (kind === "unknown") {
+        kind = "rule_error";
+      }
+    }
+    if (
+      code === null &&
+      typeof record.error === "object" &&
+      record.error !== null &&
+      typeof (record.error as Record<string, unknown>).code === "string" &&
+      (record.error as Record<string, unknown>).code as string in SAFE_RULE_ERROR_MESSAGES
+    ) {
+      code = (record.error as Record<string, unknown>).code as string;
+      if (kind === "unknown") {
+        kind = "rule_error";
+      }
     }
     if (typeof record.statusCode === "number" && Number.isInteger(record.statusCode)) {
       statusCode = record.statusCode;
@@ -161,14 +247,21 @@ export function summarizeStreamError(error: unknown): StreamErrorSummary {
       (record.name === "TimeoutError" || /\btimed?\s*out\b/i.test(message))
     ) {
       kind = "timeout";
+    } else if (
+      kind === "unknown" &&
+      (record.name === "AI_InvalidToolInputError" ||
+        record.name === "InvalidToolInputError" ||
+        /\bInvalid input for tool\b/i.test(message))
+    ) {
+      kind = "invalid_tool_input";
     }
   }
 
-  return { kind, name, statusCode };
+  return { kind, name, statusCode, code };
 }
 
 export function toSafeChatErrorMessage(error: unknown): string {
-  const { kind } = summarizeStreamError(error);
+  const { kind, code } = summarizeStreamError(error);
   if (kind === "rate_limit") {
     return RATE_LIMIT_USER_MESSAGE;
   }
@@ -177,6 +270,12 @@ export function toSafeChatErrorMessage(error: unknown): string {
   }
   if (kind === "timeout") {
     return TIMEOUT_USER_MESSAGE;
+  }
+  if (kind === "rule_error" && code !== null) {
+    return SAFE_RULE_ERROR_MESSAGES[code] ?? GENERIC_CHAT_ERROR_MESSAGE;
+  }
+  if (kind === "invalid_tool_input") {
+    return INVALID_TOOL_INPUT_USER_MESSAGE;
   }
   return GENERIC_CHAT_ERROR_MESSAGE;
 }
