@@ -39,7 +39,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for implementation details.
 ## AI Usage Log
 
 - **Build-time assistance**: AI coding agents (OpenCode and Antigravity) were used to scaffold, implement, test, debug, deploy, review, and document this repository with human direction and verification.
-- **Runtime assistant**: The Genie chat agent uses the provider/model configured only through `LLM_PROVIDER`, `LLM_MODEL`, and `LLM_API_KEY` (or provider-specific key); currently configured for Gemini for local eval, with no hardcoded model or key.
+- **Runtime assistant**: The Genie chat agent uses the provider/model configured only through `LLM_PROVIDER`, `LLM_MODEL`, and `LLM_API_KEY` (or provider-specific key), with no hardcoded model or key. Live chat is currently configured to use **Sarvam** (`sarvam-105b` via `https://api.sarvam.ai/v2/chat/completions`, OpenAI-compatible chat completions, not the Responses API). The `22/40` eval baseline (and later Gemini reruns) were measured on `gemini-3.5-flash-lite`.
 - **What the runtime model sees**: User messages, tool schemas, and structured tool results. Restaurant descriptions (`description_untrusted`) are never selected into tool outputs or sent to the model; guardrails are enforced in server code.
 - **Evaluation**: All 40 eval intents and supplementary `S1` call the same web chat route and MCP tools through the configured LLM, with deterministic local server clock and token/cost reporting from provider usage metadata.
 - **Privacy**: No API keys, database URLs, bearer tokens, or password hashes are logged or committed; `.env` is gitignored and only `.env.example` names are tracked.
@@ -104,7 +104,7 @@ Example JSON config:
 
 ## Evaluation Results
 
-> **How this run was executed:** These evals ran **locally** against `http://localhost:3001` (`apps/server`) and `http://localhost:3000` (`apps/web`) with a **fixed evening IST clock** (`APP_NOW=2026-12-24T19:00:00+05:30`), using the Gemini provider configured via environment variables. The run was paused when the laptop restarted, then resumed from `eval-results/checkpoint.json` without rerunning completed intents (`eval-results/eval-2026-12-27T06-40-51-758Z.md`). They were **not** run against the live Render/Vercel URLs (where production ignores `APP_NOW` and overnight restaurants are closed).
+> **How this run was executed:** These evals ran **locally** against `http://localhost:3001` (`apps/server`) and `http://localhost:3000` (`apps/web`) with a **fixed evening IST clock** (`APP_NOW=2026-12-24T19:00:00+05:30`), using **`gemini-3.5-flash-lite`** (the Gemini provider configured at the time of evaluation — the live chat has since switched to Sarvam `sarvam-105b`, which was verified on local and live end-to-end ordering flows rather than the 40-intent suite). The baseline run was paused when the laptop restarted, then resumed from `eval-results/checkpoint.json` without rerunning completed intents (`eval-results/eval-2026-12-27T06-40-51-758Z.md`). They were **not** run against the live Render/Vercel URLs (where production ignores `APP_NOW` and overnight restaurants are closed).
 
 ### Summary (40 intents + 1 supplementary > Rs 2,000 scenario)
 

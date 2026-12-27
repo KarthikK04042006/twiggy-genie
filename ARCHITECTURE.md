@@ -129,7 +129,7 @@ All timestamps use `timestamptz` and money columns store integer paise:
 - **Routes**:
   - `POST /api/session`: stateless proxy to `TWIGGY_SERVER_URL` for `login`, `signup`, and `eval` (fetches `/api/me` after `/api/eval/token`).
   - `POST /api/chat` (`runtime = "nodejs"`, `maxDuration = 60`): verifies the bearer token via `/api/me`, opens a fresh `@ai-sdk/mcp` HTTP client to `${TWIGGY_SERVER_URL}/mcp`, wraps the tools with `wrapToolsWithConfirmationGate()`, streams via `streamText` + `toUIMessageStream` (`GENIE_MAX_STEPS = 16`), and closes the MCP client on end/abort/error.
-- **LLM provider configuration** (`apps/web/src/lib/env.ts`): supports `openai`, `anthropic`, `openrouter`, and `gemini` via `LLM_PROVIDER`, `LLM_MODEL`, `LLM_API_KEY` (or provider-specific key), and optional `LLM_BASE_URL`. No provider, model, or key is hardcoded.
+- **LLM provider configuration** (`apps/web/src/lib/env.ts`): supports `openai`, `anthropic`, `openrouter`, `gemini`, and `sarvam` via `LLM_PROVIDER`, `LLM_MODEL`, `LLM_API_KEY` (or provider-specific key), and optional `LLM_BASE_URL`. Live chat is configured for `sarvam` (`sarvam-105b`) using `@ai-sdk/openai-compatible` against `https://api.sarvam.ai/v2/chat/completions` (chat completions, not the Responses API). No provider, model, or key is hardcoded.
 - **Stateless confirmation gate** (`apps/web/src/lib/confirmation-gate.ts`):
   - No cross-request server memory is used; safe across Vercel serverless instances.
   - Tracks per-turn flags to block `place_order` in the same turn as `preview_order` or `add_to_cart`, or after an order already succeeded in that turn.
@@ -151,5 +151,5 @@ All timestamps use `timestamptz` and money columns store integer paise:
 - **Database choice**: Neon PostgreSQL in production and PGlite in tests share the same Drizzle schema and migrations, giving real transactional behavior for confirmations/orders and fast isolated tests without a network database.
 - **Simulator choice**: Order progression is forward-only and computed from timestamps plus a background tick, so tracking is deterministic and does not require external delivery partners. Cancellation is limited to `PLACED`/`ACCEPTED`.
 - **Eval trade-off**: The eval runner drives the same web chat and MCP tools as real users, records checkpoint progress, retries rate limits, and separates skipped/rate-limited cases from pass/fail. It intentionally does not special-case intent IDs or alter expected outcomes; dataset city coverage gaps are expected no-match cases.
-- **Provider neutrality**: The model provider and model come only from `LLM_*` environment variables, with no hardcoded key or model, so the same agent can run against OpenAI, Anthropic, OpenRouter, or Gemini.
+- **Provider neutrality**: The model provider and model come only from `LLM_*` environment variables, with no hardcoded key or model, so the same agent can run against OpenAI, Anthropic, OpenRouter, Gemini, or Sarvam (live chat uses Sarvam `sarvam-105b` via chat completions; the recorded `22/40` eval baseline was measured on `gemini-3.5-flash-lite`).
 

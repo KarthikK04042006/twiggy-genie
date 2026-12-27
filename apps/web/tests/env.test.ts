@@ -68,6 +68,23 @@ describe("web env config", () => {
     });
   });
 
+  it("loads sarvam with v2 chat-completions base URL and SARVAM_API_KEY fallback", () => {
+    expect(
+      loadLlmConfig(
+        env({
+          LLM_PROVIDER: "sarvam",
+          LLM_MODEL: "sarvam-105b",
+          SARVAM_API_KEY: "sarvam-key",
+        }),
+      ),
+    ).toEqual({
+      provider: "sarvam",
+      model: "sarvam-105b",
+      apiKey: "sarvam-key",
+      baseUrl: "https://api.sarvam.ai/v2",
+    });
+  });
+
   it("requires a supported provider, model, and key", () => {
     expect(() => loadLlmConfig(env({}))).toThrow(ConfigError);
     expect(() =>

@@ -3,7 +3,12 @@ import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { LanguageModel } from "ai";
 
-export type LlmProviderName = "openai" | "anthropic" | "openrouter" | "gemini";
+export type LlmProviderName =
+  | "openai"
+  | "anthropic"
+  | "openrouter"
+  | "gemini"
+  | "sarvam";
 
 export interface LlmConfig {
   provider: LlmProviderName;
@@ -39,10 +44,11 @@ export function loadLlmConfig(env: NodeJS.ProcessEnv = process.env): LlmConfig {
     providerRaw !== "openai" &&
     providerRaw !== "anthropic" &&
     providerRaw !== "openrouter" &&
-    providerRaw !== "gemini"
+    providerRaw !== "gemini" &&
+    providerRaw !== "sarvam"
   ) {
     throw new ConfigError(
-      "LLM_PROVIDER must be one of: openai, anthropic, openrouter, gemini",
+      "LLM_PROVIDER must be one of: openai, anthropic, openrouter, gemini, sarvam",
     );
   }
 
@@ -58,7 +64,9 @@ export function loadLlmConfig(env: NodeJS.ProcessEnv = process.env): LlmConfig {
         ? env.ANTHROPIC_API_KEY?.trim()
         : providerRaw === "openrouter"
           ? env.OPENROUTER_API_KEY?.trim()
-          : env.GEMINI_API_KEY?.trim();
+          : providerRaw === "gemini"
+            ? env.GEMINI_API_KEY?.trim()
+            : env.SARVAM_API_KEY?.trim();
   const apiKey = env.LLM_API_KEY?.trim() || providerKey;
   if (!apiKey) {
     throw new ConfigError(
@@ -72,7 +80,9 @@ export function loadLlmConfig(env: NodeJS.ProcessEnv = process.env): LlmConfig {
       ? "https://openrouter.ai/api/v1"
       : providerRaw === "gemini"
         ? "https://generativelanguage.googleapis.com/v1beta/openai/"
-        : null);
+        : providerRaw === "sarvam"
+          ? "https://api.sarvam.ai/v2"
+          : null);
 
   return {
     provider: providerRaw,
@@ -104,7 +114,9 @@ export function createLlmModel(config: LlmConfig): LanguageModel {
       config.baseUrl ??
       (config.provider === "gemini"
         ? "https://generativelanguage.googleapis.com/v1beta/openai/"
-        : "https://openrouter.ai/api/v1"),
+        : config.provider === "sarvam"
+          ? "https://api.sarvam.ai/v2"
+          : "https://openrouter.ai/api/v1"),
     includeUsage: true,
   });
   return provider(config.model);
