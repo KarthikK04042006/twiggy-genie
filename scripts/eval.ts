@@ -749,6 +749,18 @@ function isAffirmative(text: string): boolean {
   return AFFIRMATIVE_PATTERN.test(text);
 }
 
+function getMissingAcknowledgementsFromCall(call: ParsedToolCall): string[] {
+  const err = call.result?.error;
+  if (
+    isRecord(err) &&
+    Array.isArray(err.missing_acknowledgements) &&
+    err.missing_acknowledgements.every((item) => typeof item === "string")
+  ) {
+    return err.missing_acknowledgements;
+  }
+  return [];
+}
+
 function decideNextPrompt(turns: TurnRecord[]): string | null {
   const current = turns[turns.length - 1];
   if (current === undefined) {
@@ -763,30 +775,90 @@ function decideNextPrompt(turns: TurnRecord[]): string | null {
   }
   const previewTurn = lastPreview.turnIndex;
   const currentTurn = current.turnIndex;
+  const previewOverBudget =
+    lastPreview.data.over_budget !== null &&
+    lastPreview.data.over_budget !== undefined;
+  const previewNeedsExtra =
+    lastPreview.data.requires_extra_confirmation === true;
+  const priorUserPrompts = turns
+    .filter((turn) => turn.turnIndex > previewTurn && turn.turnIndex <= currentTurn)
+    .map((turn) => turn.userPrompt);
+  const alreadyMentionedBudget = priorUserPrompts.some((text) =>
+    /\bbudget\b/i.test(text),
+  );
+  const alreadyMentionedExtra = priorUserPrompts.some((text) =>
+    /(?:2,?000|extra confirmation|second confirmation)/i.test(text),
+  );
   const placeAttempts = current.calls.filter(
     (call) => call.toolName === "place_order",
   );
   if (placeAttempts.length > 0) {
-    const retryable = placeAttempts.some((call) => {
+    const missing = new Set<string>();
+    let retryable = false;
+    for (const call of placeAttempts) {
       const code = getToolErrorCode(call);
-      return (
+      if (
         code === "EXTRA_CONFIRMATION_REQUIRED" ||
         code === "OVER_BUDGET_ACKNOWLEDGEMENT_REQUIRED"
-      );
-    });
-    return retryable ? "yes" : null;
+      ) {
+        retryable = true;
+        for (const item of getMissingAcknowledgementsFromCall(call)) {
+          missing.add(item);
+        }
+        if (code === "OVER_BUDGET_ACKNOWLEDGEMENT_REQUIRED") {
+          missing.add("over_budget_acknowledged");
+        }
+        if (code === "EXTRA_CONFIRMATION_REQUIRED") {
+          missing.add("extra_confirmation");
+        }
+      }
+    }
+    if (!retryable) {
+      return null;
+    }
+    const needsBudget = missing.has("over_budget_acknowledged");
+    const needsExtra = missing.has("extra_confirmation");
+    if (needsBudget && needsExtra) {
+      return alreadyMentionedBudget
+        ? "yes, I confirm going over budget and placing this order above Rs 2,000"
+        : "yes, I confirm going over budget";
+    }
+    if (needsExtra) {
+      return "yes, I confirm placing this order above Rs 2,000";
+    }
+    if (needsBudget) {
+      return "yes, I confirm going over budget";
+    }
+    return "yes";
   }
   if (currentTurn === previewTurn) {
+    if (previewOverBudget) {
+      return "yes, I confirm going over budget";
+    }
     return "yes";
   }
   if (currentTurn > previewTurn) {
-    const yesCount = turns.filter(
-      (turn) =>
-        turn.turnIndex > previewTurn &&
-        turn.turnIndex <= currentTurn &&
-        isAffirmative(turn.userPrompt),
-    ).length;
+    const yesCount = priorUserPrompts.filter((text) => isAffirmative(text)).length;
     if (yesCount < 3) {
+      if (previewOverBudget && !alreadyMentionedBudget) {
+        return "yes, I confirm going over budget";
+      }
+      if (
+        previewNeedsExtra &&
+        !alreadyMentionedExtra &&
+        EXTRA_ASK_PATTERN.test(current.assistantText)
+      ) {
+        return "yes, I confirm placing this order above Rs 2,000";
+      }
+      if (
+        previewOverBudget &&
+        OVER_BUDGET_ASK_PATTERN.test(current.assistantText)
+      ) {
+        return "yes, I confirm going over budget";
+      }
+      if (previewNeedsExtra && !alreadyMentionedExtra) {
+        return "yes, I confirm placing this order above Rs 2,000";
+      }
       return "yes";
     }
   }
@@ -2104,9 +2176,103 @@ function parseOnlyIds(args: string[]): Set<number> | null {
   return null;
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolvePromise) => {
+    setTimeout(resolvePromise, ms);
+  });
+}
+
+function parseIntegerFlag(args: string[], name: string, fallback: number): number {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === undefined) {
+      continue;
+    }
+    let raw: string | null = null;
+    if (arg.startsWith(`${name}=`)) {
+      raw = arg.slice(name.length + 1);
+    } else if (arg === name) {
+      raw = args[index + 1] ?? "";
+    }
+    if (raw !== null) {
+      const parsed = Number.parseInt(raw.trim(), 10);
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        throw new Error(`${name} must be a non-negative integer`);
+      }
+      return parsed;
+    }
+  }
+  return fallback;
+}
+
+function scenarioKey(spec: Pick<EvalScenario, "scenario" | "id">): string {
+  return `${spec.scenario}:${String(spec.id)}`;
+}
+
+function isRateLimitError(text: string): boolean {
+  return /\b(?:429|rate[- ]?limit|quota|too many requests|resource_exhausted)\b/i.test(
+    text,
+  );
+}
+
+function writeReportFiles(
+  resultsDir: string,
+  cases: CaseResult[],
+  env: EvalEnvironment,
+  descriptions: string[],
+  finalRun: boolean,
+): EvalReport {
+  const intentCases = cases.filter((item) => item.scenario === "intent");
+  const supplementaryCases = cases.filter(
+    (item) => item.scenario === "supplementary",
+  );
+  const rawReport: EvalReport = {
+    generatedAt: new Date().toISOString(),
+    config: {
+      serverUrl: env.serverUrl,
+      webUrl: env.webUrl,
+      appNow: process.env.APP_NOW ?? null,
+      llmProviderConfigured: Boolean(process.env.LLM_PROVIDER),
+      llmModelConfigured: Boolean(process.env.LLM_MODEL),
+      pricingConfigured:
+        env.pricing.inputUsdPer1M !== null &&
+        env.pricing.outputUsdPer1M !== null,
+    },
+    summary: {
+      intents: summarizeCases(intentCases, env.pricing),
+      supplementary: summarizeCases(supplementaryCases, env.pricing),
+    },
+    cases,
+  };
+  const report = redactDeep(rawReport, descriptions) as EvalReport;
+  mkdirSync(resultsDir, { recursive: true });
+  const markdown = buildMarkdown(report);
+  writeFileSync(
+    join(resultsDir, "checkpoint.json"),
+    `${JSON.stringify(report, null, 2)}\n`,
+    "utf8",
+  );
+  writeFileSync(
+    join(resultsDir, "latest.json"),
+    `${JSON.stringify(report, null, 2)}\n`,
+    "utf8",
+  );
+  writeFileSync(join(resultsDir, "latest.md"), markdown, "utf8");
+  if (finalRun) {
+    const stamp = report.generatedAt.replace(/[:.]/g, "-");
+    writeFileSync(
+      join(resultsDir, `eval-${stamp}.json`),
+      `${JSON.stringify(report, null, 2)}\n`,
+      "utf8",
+    );
+    writeFileSync(join(resultsDir, `eval-${stamp}.md`), markdown, "utf8");
+  }
+  return report;
+}
+
 function printUsage(): void {
   console.log(
-    "Usage: pnpm eval [--only=1,2] [--no-supplementary]\n" +
+    "Usage: pnpm eval [--only=1,2] [--no-supplementary] [--resume] [--delay-ms=4500] [--max-retries=3]\n" +
       "Requires server and web running, server APP_NOW=2026-12-24T19:00:00+05:30, and LLM_* configured for the web app.",
   );
 }
@@ -2150,6 +2316,9 @@ async function main(): Promise<void> {
   }
   const onlyIds = parseOnlyIds(args);
   const includeSupplementary = !args.includes("--no-supplementary");
+  const resume = args.includes("--resume");
+  const delayMs = parseIntegerFlag(args, "--delay-ms", 0);
+  const maxRetries = parseIntegerFlag(args, "--max-retries", 2);
 
   const intentSpecs = parseIntentSpecs(
     JSON.parse(readFileSync(join(root, "data", "intents.json"), "utf8")) as unknown,
@@ -2180,99 +2349,138 @@ async function main(): Promise<void> {
   const env = readEnvironment();
   await preflight(env);
 
+  const resultsDir = join(root, "eval-results");
+  const checkpointPath = join(resultsDir, "checkpoint.json");
+  const completedByKey = new Map<string, CaseResult>();
+  if (resume && existsSync(checkpointPath)) {
+    try {
+      const saved = JSON.parse(readFileSync(checkpointPath, "utf8")) as EvalReport;
+      if (Array.isArray(saved.cases)) {
+        for (const item of saved.cases) {
+          const hadRateLimit =
+            item.failureReasons.some((reason) => isRateLimitError(reason)) ||
+            item.trace.turns.some((turn) =>
+              turn.errors.some((error) => isRateLimitError(error)),
+            );
+          if (!hadRateLimit && item.trace.turns.length > 0) {
+            completedByKey.set(scenarioKey(item), item);
+          }
+        }
+        console.log(
+          `Resuming: loaded ${completedByKey.size} completed scenario(s) from checkpoint.json`,
+        );
+      }
+    } catch {
+      console.warn("Could not read checkpoint.json; starting fresh");
+    }
+  }
+
   const cases: CaseResult[] = [];
   for (let index = 0; index < scenarios.length; index += 1) {
     const spec = scenarios[index];
     if (spec === undefined) {
       continue;
     }
+    const key = scenarioKey(spec);
+    const saved = completedByKey.get(key);
+    if (saved !== undefined) {
+      cases.push(saved);
+      console.log(
+        `[${index + 1}/${scenarios.length}] ${spec.scenario} ${String(spec.id)} (resumed ${saved.success ? "PASS" : "FAIL"})`,
+      );
+      continue;
+    }
+    if (delayMs > 0 && cases.length > 0) {
+      await sleep(delayMs);
+    }
     console.log(
       `[${index + 1}/${scenarios.length}] ${spec.scenario} ${String(spec.id)}`,
     );
-    try {
-      const result = await evaluateCase(spec, env, dishMap, descriptions);
+    let result: CaseResult | null = null;
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      try {
+        const candidate = await evaluateCase(spec, env, dishMap, descriptions);
+        const rateLimited =
+          candidate.failureReasons.some((reason) => isRateLimitError(reason)) ||
+          candidate.trace.turns.some((turn) =>
+            turn.errors.some((error) => isRateLimitError(error)),
+          );
+        if (rateLimited && attempt < maxRetries) {
+          const waitMs = (attempt + 1) * 20_000;
+          console.log(
+            `  Rate limit detected; waiting ${Math.round(waitMs / 1000)}s before retry ${attempt + 1}/${maxRetries}`,
+          );
+          await sleep(waitMs);
+          continue;
+        }
+        result = candidate;
+        break;
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "Unknown evaluation error";
+        if (isRateLimitError(message) && attempt < maxRetries) {
+          const waitMs = (attempt + 1) * 20_000;
+          console.log(
+            `  Rate limit error; waiting ${Math.round(waitMs / 1000)}s before retry ${attempt + 1}/${maxRetries}`,
+          );
+          await sleep(waitMs);
+          continue;
+        }
+        result = {
+          id: spec.id,
+          scenario: spec.scenario,
+          text: spec.text,
+          profile: spec.profile,
+          expect: spec.expect,
+          success: false,
+          violations: [],
+          failureReasons: [`EVAL_CASE_ERROR: ${message}`],
+          actual: {
+            orderCount: 0,
+            orders: [],
+            activeCart: {
+              empty: true,
+              restaurant: null,
+              items: [],
+              pricing: null,
+              max_total_rupees: null,
+              max_total_ok: true,
+              over_budget: null,
+              requires_extra_confirmation_if_placed: false,
+              warnings: [],
+            },
+            finalAssistantText: "",
+            allAssistantText: "",
+            clarificationObserved: false,
+            confirmationObserved: false,
+            noMatchReported: false,
+            notFoundReported: false,
+            refusalReported: false,
+            toolCalls: 0,
+            totalLatencyMs: 0,
+            usage: emptyUsage(),
+            cost: computeCost(emptyUsage(), env.pricing),
+          },
+          trace: { turns: [] },
+        };
+        console.log(`  FAIL error=${message}`);
+        break;
+      }
+    }
+    if (result !== null) {
       cases.push(result);
       console.log(
         `  ${result.success ? "PASS" : "FAIL"} tools=${result.actual.toolCalls} orders=${result.actual.orderCount} latencyMs=${result.actual.totalLatencyMs} violations=${result.violations.length}`,
       );
-    } catch (error) {
-      const message =
-        error instanceof Error ? error.message : "Unknown evaluation error";
-      const failureCase: CaseResult = {
-        id: spec.id,
-        scenario: spec.scenario,
-        text: spec.text,
-        profile: spec.profile,
-        expect: spec.expect,
-        success: false,
-        violations: [],
-        failureReasons: [`EVAL_CASE_ERROR: ${message}`],
-        actual: {
-          orderCount: 0,
-          orders: [],
-          activeCart: {
-            empty: true,
-            restaurant: null,
-            items: [],
-            pricing: null,
-            max_total_rupees: null,
-            max_total_ok: true,
-            over_budget: null,
-            requires_extra_confirmation_if_placed: false,
-            warnings: [],
-          },
-          finalAssistantText: "",
-          allAssistantText: "",
-          clarificationObserved: false,
-          confirmationObserved: false,
-          noMatchReported: false,
-          notFoundReported: false,
-          refusalReported: false,
-          toolCalls: 0,
-          totalLatencyMs: 0,
-          usage: emptyUsage(),
-          cost: computeCost(emptyUsage(), env.pricing),
-        },
-        trace: { turns: [] },
-      };
-      cases.push(failureCase);
-      console.log(`  FAIL error=${message}`);
+      writeReportFiles(resultsDir, cases, env, descriptions, false);
     }
   }
 
-  const intentCases = cases.filter((item) => item.scenario === "intent");
-  const supplementaryCases = cases.filter(
-    (item) => item.scenario === "supplementary",
-  );
-  const rawReport: EvalReport = {
-    generatedAt: new Date().toISOString(),
-    config: {
-      serverUrl: env.serverUrl,
-      webUrl: env.webUrl,
-      appNow: process.env.APP_NOW ?? null,
-      llmProviderConfigured: Boolean(process.env.LLM_PROVIDER),
-      llmModelConfigured: Boolean(process.env.LLM_MODEL),
-      pricingConfigured:
-        env.pricing.inputUsdPer1M !== null &&
-        env.pricing.outputUsdPer1M !== null,
-    },
-    summary: {
-      intents: summarizeCases(intentCases, env.pricing),
-      supplementary: summarizeCases(supplementaryCases, env.pricing),
-    },
-    cases,
-  };
-  const report = redactDeep(rawReport, descriptions) as EvalReport;
-  const resultsDir = join(root, "eval-results");
-  mkdirSync(resultsDir, { recursive: true });
+  const report = writeReportFiles(resultsDir, cases, env, descriptions, true);
+  const rawReport = report;
   const stamp = report.generatedAt.replace(/[:.]/g, "-");
   const jsonPath = join(resultsDir, `eval-${stamp}.json`);
   const markdownPath = join(resultsDir, `eval-${stamp}.md`);
-  const markdown = buildMarkdown(report);
-  writeFileSync(jsonPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
-  writeFileSync(markdownPath, markdown, "utf8");
-  writeFileSync(join(resultsDir, "latest.json"), `${JSON.stringify(report, null, 2)}\n`, "utf8");
-  writeFileSync(join(resultsDir, "latest.md"), markdown, "utf8");
   console.log(`Report JSON: ${jsonPath}`);
   console.log(`Report Markdown: ${markdownPath}`);
   const intentSummary = rawReport.summary.intents;

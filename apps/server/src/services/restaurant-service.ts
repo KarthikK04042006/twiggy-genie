@@ -185,6 +185,11 @@ function toMenuDishView(
   };
 }
 
+function matchesAllTokens(haystack: string, query: string): boolean {
+  const tokens = query.split(/\s+/).filter((token) => token.length > 0);
+  return tokens.length === 0 || tokens.every((token) => haystack.includes(token));
+}
+
 export async function searchRestaurants(
   deps: CommerceDeps,
   userId: string,
@@ -256,10 +261,14 @@ export async function searchRestaurants(
     const matchingDishes: MenuDishView[] = [];
     for (const dish of restaurantDishesForSearch) {
       const lowerDishName = dish.name.toLowerCase();
-      if (dishQuery !== undefined && !lowerDishName.includes(dishQuery)) {
+      if (dishQuery !== undefined && !matchesAllTokens(lowerDishName, dishQuery)) {
         continue;
       }
-      if (q !== undefined && !queryMatchesRestaurant && !lowerDishName.includes(q)) {
+      if (
+        q !== undefined &&
+        !queryMatchesRestaurant &&
+        !matchesAllTokens(lowerDishName, q)
+      ) {
         continue;
       }
       if (input.veg_only === true && dish.vegType !== "veg") {

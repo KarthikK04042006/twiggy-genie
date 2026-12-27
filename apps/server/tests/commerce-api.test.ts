@@ -419,6 +419,38 @@ describe("restaurant search and menus", () => {
       expect(serialized).not.toContain("pre-approved");
     }
   });
+
+  it("matches multi-word biryani dish queries like 'veg biryani' to 'Veg Dum Biryani'", async () => {
+    const mumbaiUser = await createUser({ city: "Mumbai", diet: "veg" });
+    const mumbaiByDishQuery = await request(app)
+      .get("/api/restaurants")
+      .query({ city: "Mumbai", dish_query: "veg biryani", limit: "20" })
+      .set(auth(mumbaiUser.token));
+    expect(mumbaiByDishQuery.status).toBe(200);
+    expect(mumbaiByDishQuery.body.results.length).toBeGreaterThan(0);
+    for (const restaurant of mumbaiByDishQuery.body.results) {
+      expect(
+        restaurant.matching_dishes.some((dish: { name: string }) =>
+          dish.name.toLowerCase().includes("veg dum biryani"),
+        ),
+      ).toBe(true);
+    }
+
+    const mumbaiByQ = await request(app)
+      .get("/api/restaurants")
+      .query({ city: "Mumbai", q: "veg biryani", limit: "20" })
+      .set(auth(mumbaiUser.token));
+    expect(mumbaiByQ.status).toBe(200);
+    expect(mumbaiByQ.body.results.length).toBeGreaterThan(0);
+
+    const bengaluruUser = await createUser({ city: "Bengaluru", diet: "veg" });
+    const bengaluru = await request(app)
+      .get("/api/restaurants")
+      .query({ city: "Bengaluru", dish_query: "veg biryani", limit: "20" })
+      .set(auth(bengaluruUser.token));
+    expect(bengaluru.status).toBe(200);
+    expect(bengaluru.body.results).toEqual([]);
+  });
 });
 
 describe("cart operations and guardrails", () => {
